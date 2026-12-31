@@ -43,3 +43,32 @@ def contact(data):
 def experience(data):
     path = data / "resume.txt"
     return inference.bullets(path.read_text()) if path.exists() else []
+
+
+def parse_upload(filename, raw):
+    """Convert local files to editable text, never execute embedded content."""
+    from io import BytesIO
+    from zipfile import ZipFile, BadZipFile
+    from xml.etree import ElementTree as ET
+    suffix = Path(filename).suffix.lower()
+    try:
+        if suffix == ".pdf":
+            text = subprocess.run(["pdftotext", "-layout", "-", "-"], input=raw,
+                                  capture_output=True, check=True, timeout=12).stdout.decode()
+        elif suffix == ".docx":
+            with ZipFile(BytesIO(raw)) as archive:
+                if archive.getinfo("word/document.xml").file_size > 5_000_000:
+                    raise ValueError("Word document too large")
+                doc = ET.fromstring(archive.read("word/document.xml"))
+                text = "\n".join("".join(t.text or "" for t in p.iterfind(".//{*}t"))
+                                 for p in doc.iterfind(".//{*}p"))
+        elif suffix in {".txt", ".md"}:
+            text = raw.decode("utf-8-sig")
+        else:
+            raise ValueError("Choose a PDF, DOCX or plain text résumé")
+    except (OSError, subprocess.SubprocessError, UnicodeError, BadZipFile, KeyError, ET.ParseError) as exc:
+        raise ValueError("Could not read this résumé. Try a text file or paste the experience.") from exc
+    if not text.strip():
+        raise ValueError("No readable text. Paste the experience instead.")
+    profile, lines = extract(text)
+    return {"profile":profile, "resume":"\n".join("- " + s for s in lines)}

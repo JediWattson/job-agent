@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Job Agent · Local workspace</title>
+<link rel="stylesheet" href="/app.css"><script src="/app.js" defer></script></head>
+<body>
+<header><div class="bar">
+<div class="brand"><svg width="34" height="34" viewBox="0 0 36 36" aria-hidden="true"><rect width="36" height="36" rx="10" fill="#1d493f"/><path d="M9 24v-7h5v7zm7 0V12h5v12zm7 0V7h5v17z" fill="#def3b0"/></svg> Job Agent</div>
+<nav><button data-tab="profile">Profile</button><button data-tab="jobs">Matches <span id="count"></span></button><button data-tab="questions">Questions</button><button data-tab="saved">Saved answers</button></nav>
+<div class="local">On this Mac</div></div></header>
+<main>
+<div id="message" role="status" hidden></div>
+<section id="profile" hidden>
+<div class="heading"><div><p class="eyebrow">Candidate profile</p><h1>What are you looking for?</h1><p>Choose a résumé and the types of jobs you want to see.</p></div></div>
+<div class="grid"><article>
+<h2>Your résumé</h2>
+<label class="drop" id="drop"><input type="file" id="file" accept=".pdf,.docx,.txt,.md">
+<svg width="42" height="46" viewBox="0 0 42 46" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M7 3h18l10 10v30H7z" fill="#fff"/><path d="M25 3v11h10M14 21h14M14 27h14M14 33h8"/></svg>
+<strong id="filename">Choose a résumé or drop it here</strong><small>PDF, DOCX or text · up to 8 MB</small></label>
+<p id="preview"></p>
+<details id="edit"><summary>Review or enter profile details</summary>
+<div class="two"><label>First name<input id="first_name"></label><label>Last name<input id="last_name"></label></div>
+<label>Email<input type="email" id="email"></label><label>Phone<input type="tel" id="phone"></label>
+<label>Experience for the local model<textarea id="resume" rows="8" placeholder="One experience bullet per line"></textarea></label>
+<small>Use 30–500 characters per bullet. Keep contact details out of your experience.</small></details>
+</article>
+<article><h2>Job preferences</h2>
+<label>Job titles <small>Separate with commas</small><textarea id="roles" rows="3" placeholder="Frontend engineer, full stack engineer"></textarea></label>
+<label>Preferred skills<input id="skills" placeholder="React, Python, SQL"></label>
+<label>Locations<input id="regions" placeholder="Leave blank for all locations"></label>
+<label class="check"><input type="checkbox" id="remote"> Remote jobs only</label>
+<details><summary>Exclude titles containing…</summary><label>Exclude<input id="exclude"></label></details>
+</article></div>
+<div class="foot"><small>Only extracted text is saved locally. Nothing is sent to an employer.</small><button id="save" class="primary">Save and view matches →</button></div>
+</section>
+<section id="jobs" hidden>
+<div class="heading"><div><p class="eyebrow">Manual search</p><h1>Matching jobs</h1><p>Select up to ten listings to read their public application questions.</p></div><button id="refresh">Refresh boards</button></div>
+<div class="controls"><input type="search" placeholder="Filter by title, company or location" aria-label="Filter matches" id="filter"><button id="scan" class="primary">Read questions</button></div>
+<div id="rows"></div></section>
+<section id="questions" hidden><div class="heading"><div><p class="eyebrow" id="stats"></p><h1>Application questions</h1><p>Answer matching questions once. Review every response before using it.</p></div><button id="back">Choose jobs</button></div>
+<p id="errors"></p><div id="queue"></div></section>
+<section id="saved" hidden><div class="heading"><div><p class="eyebrow">Local answer library</p><h1>Saved answers</h1><p>Changes apply to future matches. Nothing here is submitted automatically.</p></div></div>
+<div id="library"></div></section>
+</main>
+</body></html>

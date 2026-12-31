@@ -1,4 +1,4 @@
-"""Fill reviewed contact details only on a verified, user-selected application."""
+"""Fill reviewed contact details and matching text answers on a verified, user-selected application."""
 import re
 from urllib.parse import urlsplit
 
@@ -55,13 +55,50 @@ def fill(page, job_id, values, approved):
     return filled
 
 
-def review(job, values):
+def text_plan(page, groups):
+    """Only use exact, unique text controls on a previously scanned listing."""
+    fields = {}
+    for group in groups:
+        q = group["forms"][0]
+        if not group["answer"] or q["kind"] != "text":
+            continue
+        label = q["label"]
+        if re.search(r"authoriz|sponsor|citizen|visa|eligib|certify|confirm|consent|attest|legal name", label, re.I):
+            continue
+        control = page.get_by_role("textbox", name=re.compile(
+            r"^\s*" + re.escape(label) + r"\s*\*?\s*$", re.I))
+        if control.count() != 1 or not control.is_visible() or not control.is_editable():
+            continue
+        if not control.evaluate("""e => e.tagName === 'TEXTAREA' ||
+                (e.tagName === 'INPUT' && ['text','url'].includes(e.type))"""):
+            continue
+        if not control.input_value():
+            fields[label] = (control, group["answer"])
+    return fields
+
+
+def fill_answers(page, job_id, groups, approved):
+    completed = []
+    for key, (field, value) in text_plan(page, groups).items():
+        if key not in approved or approved[key][1] != value:
+            continue
+        if not verified(page.url, job_id):
+            raise ValueError("Application address changed. Stopped filling.")
+        if not field.input_value():
+            field.fill(value, timeout=3000)
+            completed.append(key)
+    return completed
+
+
+def review(job, values, path):
     from playwright.sync_api import sync_playwright
 
     if not verified(job["url"], job["id"]):
         raise ValueError("Only direct Greenhouse and Ashby forms are supported. Use the listing link manually.")
-    if not values:
-        raise ValueError("Add contact details to .local/profile.json first")
+    from questions import Bank
+    groups = [g for g in Bank(path).groups({job["id"]}) if g["answer"]]
+    if not values and not groups:
+        raise ValueError("Run job-agent start to set up a profile or answer application questions.")
     with sync_playwright() as pw:
         chrome = pw.chromium.launch(channel="chrome", headless=False)
         try:
@@ -71,15 +108,24 @@ def review(job, values):
             if not verified(page.url, job["id"]):
                 raise ValueError("Application URL changed. No data entered.")
             fields = plan(page, values)
-            if fields:
+            answers = text_plan(page, groups)
+            for group in groups:
+                label = group["forms"][0]["label"]
+                if label not in answers:
+                    print("Manual review", repr(label), repr(group["answer"]))
+            if fields or answers:
                 print(job["company"], job["title"], page.url)
                 for key in fields:
                     print(key, values[key])
+                for label, (_, answer) in answers.items():
+                    print(repr(label), repr(answer))
                 print("The site may receive these values immediately. No files or declarations are filled.")
                 if input("Type FILL to enter only these values, or Enter to skip. ") == "FILL":
-                    print("Filled", ", ".join(fill(page, job["id"], values, fields)) or "nothing")
+                    completed = fill(page, job["id"], values, fields)
+                    completed += fill_answers(page, job["id"], groups, answers)
+                    print("Filled", ", ".join(completed) or "nothing")
             else:
-                print("No empty contact inputs recognized.")
+                print("No supported empty fields recognized.")
             input("Review and finish manually in Chrome. Press Enter here to close the browser. ")
         finally:
             chrome.close()

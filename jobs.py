@@ -21,6 +21,9 @@ def settings():
     path = DATA / "config.toml"
     with (path if path.exists() else ROOT / "config.example.toml").open("rb") as f:
         cfg = tomllib.load(f)
+    override = DATA / "search.json"
+    if override.exists():
+        cfg["search"].update(json.loads(override.read_text()))
     if not 1024 <= cfg["model"]["port"] <= 65535:
         raise ValueError("Invalid local port")
     for source, names in cfg["boards"].items():
@@ -93,7 +96,7 @@ def draft(job_id):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     subs = parser.add_subparsers(dest="action", required=True)
-    for action in ("refresh", "doctor", "tracker"):
+    for action in ("refresh", "doctor", "tracker", "start"):
         subs.add_parser(action)
     subs.add_parser("profile").add_argument("--import-pdf", metavar="PDF")
     listing = subs.add_parser("list")
@@ -108,7 +111,10 @@ def main():
     args = parser.parse_args()
     os.umask(0o077)
     DATA.mkdir(exist_ok=True)
-    if args.action == "refresh":
+    if args.action == "start":
+        import workspace
+        workspace.serve()
+    elif args.action == "refresh":
         report = refresh()
         print(json.dumps(report))
         if report["errors"]:
@@ -158,7 +164,7 @@ def main():
         print(args.id, args.stage)
     elif args.action == "fill":
         import browser
-        browser.review(lookup(args.id), candidate.contact(DATA))
+        browser.review(lookup(args.id), candidate.contact(DATA), DATA / "answers.sqlite3")
         print("Status unchanged. Record a confirmed submission with ./jobs track", args.id, "applied")
     else:
         events = (tracking.history(DB, args.id) if args.action == "history"

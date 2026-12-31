@@ -2,6 +2,17 @@
 
 A local job search assistant for Apple Silicon. [Hermes Agent](https://github.com/NousResearch/hermes-agent/releases/tag/v1.1.2) runs the conversation. [Qwen3.5 9B 4-bit](https://huggingface.co/mlx-community/Qwen3.5-9B-MLX-4bit) runs through MLX. Python handles fetching, SQLite, filtering and résumé evidence.
 
+## Local application workspace
+
+Run `job-agent start` and open [Job Agent](http://127.0.0.1:18321). Ctrl+C stops the local server. It binds to loopback only. Use it on a trusted Mac. There is no separate login.
+
+1. In **Profile**, load a PDF, DOCX, or UTF-8 text file, or paste experience. Review the extracted contact details and experience. The app saves extracted text locally when you choose **Save and view matches**. It discards the original upload. Edit the comma-separated titles, skills, locations and exclusions as needed. The web settings override the corresponding search fields in `.local/config.toml` through `.local/search.json` for the CLI and Hermes too.
+2. In **Matches**, select up to ten jobs and choose **Read questions**. This retrieves the public Greenhouse question list or reads visible Ashby form labels in an isolated Chrome session. It sends no profile or saved answers. Job board refresh is always manual.
+3. Under **Questions**, expand a prompt to see the source listings and original wording. Save an answer once or skip it. Matching forms show saved values under **Ready to reuse**. **Saved answers** lets you update, copy or forget answers. The local SQLite file `.local/answers.sqlite3` is unencrypted. The answer library is separate from MLX and Hermes.
+4. For supported direct application links, use **Copy fill command** and run the command in Terminal. Only the approved empty contact and matched text inputs are eligible. Review other values and handle them on the form. A custom employer site may provide Greenhouse questions even when automated filling is unavailable.
+
+Matching uses normalized labels and a short dictionary of equivalent phrasings. Different option sets are separate. Some prompts are limited to a listing, employer, or employer and location. This is a convenience for review, not a guarantee of equivalent intent. File inputs, consent prompts and demographic sections are generally skipped. Conditional fields, custom controls and dynamic questions may be absent. Never save secrets. Always review the actual application.
+
 ## Use this Mac
 
 The installed command works from any directory. Refreshes are manual only. Run one model command at a time.
@@ -24,7 +35,7 @@ Edit `.local/config.toml` to change the search. The example looks for remote eng
 
 - `job-agent profile` shows configured fields without printing contact details. To seed a blank profile, use `job-agent profile --import-pdf /path/to/resume.pdf` with Poppler's pdftotext installed. Review the extracted name, email and phone in `.local/profile.json` and experience in `.local/resume.txt`. The importer assumes a two-part name on the first line and bullet points. It refuses to overwrite either file. Hermes receives the experience bullets when configured. Declaration fields stay unset.
 - `job-agent track ID saved --note "Review requirements"` records a change. `job-agent tracker` shows the latest state and `job-agent history ID` includes notes and draft versions. The event log survives manual refreshes and closed listings. Generating a draft records the drafted stage.
-- `job-agent fill ID` opens a temporary Chrome session for a direct Ashby or Greenhouse form. Review the URL and detected fields in Terminal. The literal confirmation FILL enters only the displayed contact fields. Sites can read them immediately. Uploads, legal questions and submission remain manual. Custom employer pages are unsupported. Closing the temporary browser discards its session.
+- `job-agent fill ID` opens a temporary Chrome session for a direct Ashby or Greenhouse form. Review the URL and detected fields in Terminal. The literal confirmation FILL enters only the displayed contact fields and supported saved text answers for the scanned job. Sites can read them immediately. Uploads, legal questions and submission remain manual. Custom employer pages are unsupported. Closing the temporary browser discards its session.
 - After verifying a submission, use `job-agent track ID applied`. Other stages include interview, offer, rejected, withdrawn and skipped. These and applied leave the default shortlist. Use `job-agent list --all` for all current matches. Mark saved to reopen a job.
 
 ## Local runtime

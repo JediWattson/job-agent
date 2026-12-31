@@ -1,7 +1,7 @@
 """Offline Chrome check with a fictional identity. All requests are intercepted."""
 from playwright.sync_api import sync_playwright
 
-from browser import fill, plan
+from browser import fill, plan, text_plan, fill_answers
 
 ADDRESS = "https://job-boards.greenhouse.io/example/jobs/123"
 HTML = """<form onsubmit="window.sent=true;return false">
@@ -11,6 +11,7 @@ HTML = """<form onsubmit="window.sent=true;return false">
 <label>Phone<input style="display:none"></label>
 <label>Full name<input type=file></label>
 <label>Work authorization<input id="auth"></label>
+<label>LinkedIn Profile*<input type="url" id="link"></label>
 <button>Submit</button></form>"""
 
 
@@ -30,6 +31,16 @@ def main():
         assert page.locator("#first").input_value() == "Demo"
         assert page.locator("#email").input_value() == values["email"]
         assert page.locator("#last").input_value() == "existing"
+        assert not page.locator("#auth").input_value()
+        groups = [dict(answer="https://example.org/demo",
+                       forms=[dict(label=label,kind="text")])
+                  for label in ("LinkedIn Profile", "Work authorization", "Not here")]
+        approved = text_plan(page, groups)
+        assert set(approved) == {"LinkedIn Profile"}
+        assert not fill_answers(page, "greenhouse/example/123", groups, {})
+        assert not page.locator("#link").input_value()
+        assert fill_answers(page, "greenhouse/example/123", groups, approved) == ["LinkedIn Profile"]
+        assert page.locator("#link").input_value() == "https://example.org/demo"
         assert not page.locator("#auth").input_value()
         assert not page.evaluate("window.sent")
         chrome.close()
