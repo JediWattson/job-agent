@@ -1,5 +1,7 @@
 """Loopback-only interactive résumé, job selection and application questions."""
 import base64
+import errno
+from http.client import HTTPConnection, HTTPException
 import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import os
@@ -140,9 +142,35 @@ class Handler(BaseHTTPRequestHandler):
         self.send(result)
 
 
+def workspace_running():
+    """Recognize this workspace without fetching private state or following redirects."""
+    connection = HTTPConnection("127.0.0.1", PORT, timeout=2)
+    try:
+        connection.request("GET", "/")
+        with connection.getresponse() as response:
+            expected = (ROOT / "web" / "index.html").read_bytes()
+            return response.status == 200 and response.read(len(expected) + 1) == expected
+    except (HTTPException, OSError):
+        return False
+    finally:
+        connection.close()
+
+
 def serve():
     os.umask(0o077)
-    with ThreadingHTTPServer(("127.0.0.1", PORT), Handler) as server:
+    try:
+        server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
+    except OSError as exc:
+        if exc.errno != errno.EADDRINUSE:
+            raise
+        if workspace_running():
+            print(f"Job Agent is already running at {BASE}")
+            return
+        raise SystemExit(
+            f"Port {PORT} is in use, but Job Agent could not verify the workspace. "
+            f"Check the listener with lsof -nP -iTCP:{PORT} -sTCP:LISTEN"
+        ) from None
+    with server:
         print(f"Job Agent is running at {BASE}   ·   Ctrl+C to stop", flush=True)
         try:
             server.serve_forever()
