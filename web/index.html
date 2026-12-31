@@ -1,26 +1,31 @@
 <!doctype html>
 <html lang="en"><head>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="dark">
 <title>Job Agent · Local workspace</title>
 <link rel="stylesheet" href="/app.css"><script src="/app.js" defer></script></head>
 <body>
 <header><div class="bar">
 <div class="brand"><svg width="34" height="34" viewBox="0 0 36 36" aria-hidden="true"><rect width="36" height="36" rx="10" fill="#1d493f"/><path d="M9 24v-7h5v7zm7 0V12h5v12zm7 0V7h5v17z" fill="#def3b0"/></svg> Job Agent</div>
-<nav><button data-tab="profile">Profile</button><button data-tab="jobs">Matches <span id="count"></span></button><button data-tab="questions">Questions</button><button data-tab="saved">Saved answers</button></nav>
+<nav><button data-tab="profile">Profile</button><button data-tab="jobs">Matches <span id="count"></span></button><button data-tab="questions">Questions</button><button data-tab="applications">Applications <span id="appcount"></span></button><button data-tab="saved">Saved answers</button></nav>
 <div class="local">On this Mac</div></div></header>
 <main>
 <div id="message" role="status" hidden></div>
+<div id="fillPanel" hidden></div>
 <section id="profile" hidden>
 <div class="heading"><div><p class="eyebrow">Candidate profile</p><h1>What are you looking for?</h1><p>Choose a résumé and the types of jobs you want to see.</p></div></div>
 <div class="grid"><article>
 <h2>Your résumé</h2>
 <label class="drop" id="drop"><input type="file" id="file" accept=".pdf,.docx,.txt,.md">
-<svg width="42" height="46" viewBox="0 0 42 46" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M7 3h18l10 10v30H7z" fill="#fff"/><path d="M25 3v11h10M14 21h14M14 27h14M14 33h8"/></svg>
+<svg width="42" height="46" viewBox="0 0 42 46" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M7 3h18l10 10v30H7z" fill="var(--panel)"/><path d="M25 3v11h10M14 21h14M14 27h14M14 33h8"/></svg>
 <strong id="filename">Choose a résumé or drop it here</strong><small>PDF, DOCX or text · up to 8 MB</small></label>
+<label class="check"><input type="checkbox" id="keep_file" checked> Keep a local copy for Fill in Chrome</label>
 <p id="preview"></p>
+<div id="chromeSetup" class="local-box"></div>
+<input type="file" id="attachFile" accept=".pdf,.docx,.txt" hidden>
 <details id="edit"><summary>Review or enter profile details</summary>
 <div class="two"><label>First name<input id="first_name"></label><label>Last name<input id="last_name"></label></div>
-<label>Email<input type="email" id="email"></label><label>Phone<input type="tel" id="phone"></label>
+<div class="two"><label>Email<input type="email" id="email"></label><label>Phone<input type="tel" id="phone"></label></div>
+<div class="two"><label>City <small>For Location (City)</small><input id="city" placeholder="Austin, TX"></label><label>Country <small>For phone country</small><input id="country" placeholder="United States"></label></div>
 <label>Experience for the local model<textarea id="resume" rows="8" placeholder="One experience bullet per line"></textarea></label>
 <small>Use 30–500 characters per bullet. Keep contact details out of your experience.</small></details>
 </article>
@@ -31,14 +36,28 @@
 <label class="check"><input type="checkbox" id="remote"> Remote jobs only</label>
 <details><summary>Exclude titles containing…</summary><label>Exclude<input id="exclude"></label></details>
 </article></div>
-<div class="foot"><small>Only extracted text is saved locally. Nothing is sent to an employer.</small><button id="save" class="primary">Save and view matches →</button></div>
+<div class="foot"><small>Saved locally on this Mac only. Nothing is sent to an employer until you approve it.</small><button id="save" class="primary">Save and view matches →</button></div>
 </section>
 <section id="jobs" hidden>
 <div class="heading"><div><p class="eyebrow">Manual search</p><h1>Matching jobs</h1><p>Select up to ten listings to read their public application questions.</p></div><button id="refresh">Refresh boards</button></div>
 <div class="controls"><input type="search" placeholder="Filter by title, company or location" aria-label="Filter matches" id="filter"><button id="scan" class="primary">Read questions</button></div>
 <div id="rows"></div></section>
-<section id="questions" hidden><div class="heading"><div><p class="eyebrow" id="stats"></p><h1>Application questions</h1><p>Only missing answers are shown below. Check résumé matches before using them.</p></div><button id="back">Choose jobs</button></div>
+<section id="questions" hidden><div class="heading"><div><p class="eyebrow" id="stats"></p><h1>Application questions</h1><p>Only missing answers are shown below. Check résumé matches before using them.</p></div><div class="actions"><button id="matchQuestions">Match similar</button><button id="back">Choose jobs</button></div></div>
 <p id="errors"></p><div id="queue"></div></section>
+<section id="applications" hidden><div class="heading"><div><p class="eyebrow" id="appstats">Application tracker</p><h1>Applications</h1><p>Fill ready applications in Chrome, track submitted roles, and update outcomes as you hear back.</p></div><button id="toggleManual">Add application</button></div>
+<article id="manualForm" class="card" hidden>
+<h2>Add completed application</h2>
+<p>Log a role you applied to outside your configured job boards.</p>
+<div class="two"><label>Company<input id="manual_company" maxlength="200" placeholder="Example Co"></label><label>Job title<input id="manual_title" maxlength="200" placeholder="Software Engineer"></label></div>
+<div class="two"><label>Location<input id="manual_location" maxlength="200" placeholder="Remote, New York, …"></label><label>Status<select id="manual_stage"><option value="applied">Applied</option><option value="interview">Interview</option><option value="offer">Offer</option><option value="rejected">Rejected</option><option value="withdrawn">Withdrawn</option></select></label></div>
+<div class="two"><label>Job link <small>Optional</small><input type="url" id="manual_url" maxlength="2000" placeholder="https://…"></label><label>Listed pay <small>Optional</small><input id="manual_pay" maxlength="120" placeholder="$160,000 – $190,000"></label></div>
+<label>Note <small>Optional</small><textarea id="manual_note" rows="2" maxlength="4000" placeholder="Referral, résumé used, or next step"></textarea></label>
+<details id="manual_details"><summary>Save job description snapshot (optional)</summary><label>Job description<textarea id="manual_description" rows="5" maxlength="20000" placeholder="Paste the posting text so you still have it if the listing closes"></textarea></label></details>
+<div class="actions"><button id="saveManual" class="primary">Save application</button><button id="cancelManual">Cancel</button></div>
+</article>
+<div id="readyApps"></div>
+<div class="controls" id="appControls" hidden><input type="search" placeholder="Filter by company, title, location or note" aria-label="Filter applications" id="appFilter"><select id="appStageFilter" aria-label="Filter by status"><option value="all">All statuses</option><option value="active">Active (Applied · Interview · Offer)</option><option value="interviewing">Interview &amp; Offer</option><option value="applied">Applied only</option><option value="closed">Closed (Rejected · Withdrawn)</option></select></div>
+<div id="applicationRows"></div></section>
 <section id="saved" hidden><div class="heading"><div><p class="eyebrow">Local answer library</p><h1>Saved answers</h1><p>Changes apply to future matches. Nothing here is submitted automatically.</p></div></div>
 <div id="library"></div></section>
 </main>

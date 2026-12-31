@@ -2,8 +2,11 @@
 [model]
 port = 18293
 context_length = 65536
-max_tokens = 512
+max_tokens = 2048
 max_iterations = 4
+idle_seconds = 300
+think = true
+thinking_budget = 768
 
 [boards]
 ashby = ["linear", "ramp", "notion", "vanta", "posthog", "replit", "supabase", "openai", "sentry", "clerk", "elevenlabs"]

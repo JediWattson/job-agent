@@ -24,8 +24,15 @@ def settings():
     override = DATA / "search.json"
     if override.exists():
         cfg["search"].update(json.loads(override.read_text()))
+    cfg["model"].setdefault("idle_seconds", 300)
+    cfg["model"].setdefault("think", True)
+    cfg["model"].setdefault("thinking_budget", 768)
     if not 1024 <= cfg["model"]["port"] <= 65535:
         raise ValueError("Invalid local port")
+    if not 0 <= int(cfg["model"]["idle_seconds"]) <= 86400:
+        raise ValueError("Invalid model idle timeout")
+    if not 64 <= int(cfg["model"]["thinking_budget"]) <= 8192:
+        raise ValueError("Invalid model thinking budget")
     for source, names in cfg["boards"].items():
         if source not in {"ashby", "greenhouse"} or not isinstance(names, list):
             raise ValueError("Expected a list of Ashby or Greenhouse boards")
@@ -77,32 +84,43 @@ def lookup(job_id, active=True):
     return job
 
 
-def draft(job_id):
-    import subprocess
-    import sys
-    job = lookup(job_id)
+def draft_jobs(job_ids):
+    import inference
+    unique_ids = list(dict.fromkeys(job_ids))
+    if not 1 <= len(unique_ids) <= 10:
+        raise ValueError("Choose 1–10 listing IDs at a time")
+    selected = [lookup(job_id) for job_id in unique_ids]
     bullets = candidate.experience(DATA)
     if not bullets:
         raise ValueError("Import a profile or add bullets to .local/resume.txt first")
-    payload = dict(title=job["title"], company=job["company"], description=job["description"][:10000],
-                   resume="\n".join("- " + text for text in bullets))
-    output = subprocess.check_output([sys.executable, str(ROOT / "inference.py")],
-                                     input=json.dumps(payload), text=True, timeout=180)
-    result = json.loads(output)
-    tracking.record(DB, job, "drafted", draft=result)
-    return result
+    resume_text = "\n".join("- " + text for text in bullets)
+    payloads = [
+        dict(title=job["title"], company=job["company"],
+             description=job["description"][:10000], resume=resume_text)
+        for job in selected
+    ]
+    results = {}
+    for job, (_, result) in zip(selected, inference.draft_batch(payloads, cfg=settings()["model"], data=DATA)):
+        tracking.record(DB, job, "drafted", draft=result)
+        results[job["id"]] = result
+    return results
+
+
+def draft(job_id):
+    return draft_jobs([job_id])[job_id]
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     subs = parser.add_subparsers(dest="action", required=True)
-    for action in ("refresh", "doctor", "tracker", "start"):
+    for action in ("refresh", "doctor", "tracker", "start", "unload"):
         subs.add_parser(action)
     subs.add_parser("profile").add_argument("--import-pdf", metavar="PDF")
     listing = subs.add_parser("list")
     listing.add_argument("--limit", type=int, default=10)
     listing.add_argument("--all", action="store_true")
-    for action in ("draft", "fill", "history", "track"):
+    subs.add_parser("draft").add_argument("ids", nargs="+")
+    for action in ("fill", "history", "track"):
         item = subs.add_parser(action)
         item.add_argument("id")
         if action == "track":
@@ -114,6 +132,9 @@ def main():
     if args.action == "start":
         import workspace
         workspace.serve()
+    elif args.action == "unload":
+        import inference
+        print("Unloaded warm model" if inference.unload_server(DATA) else "No warm model running")
     elif args.action == "refresh":
         report = refresh()
         print(json.dumps(report))
@@ -139,6 +160,10 @@ def main():
         if not all((model / f).is_file() for f in set(weights.values())):
             raise ValueError("Missing model files. Run ./setup.sh")
         print("Model Qwen3.5 9B MLX 4-bit")
+        import inference
+        model_cfg = settings()["model"]
+        print("Warm server", "loaded" if inference.warm_status(model_cfg, DATA) else "stopped",
+              f"(idle {model_cfg['idle_seconds']}s)")
         print("Hermes", subprocess.check_output(
             ["git", "-C", str(DATA / "hermes-src"), "describe", "--tags", "--match", "v*", "--exact-match"],
             text=True).strip())
@@ -158,13 +183,17 @@ def main():
             status = events.get(row["id"], {}).get("stage","new")
             print(json.dumps(dict(summary(row), status=status), ensure_ascii=False))
     elif args.action == "draft":
-        print(json.dumps(draft(args.id), ensure_ascii=False, indent=2))
+        results = draft_jobs(args.ids)
+        output = next(iter(results.values())) if len(results) == 1 else results
+        print(json.dumps(output, ensure_ascii=False, indent=2))
     elif args.action == "track":
         tracking.record(DB, lookup(args.id, active=False), args.stage, args.note)
         print(args.id, args.stage)
     elif args.action == "fill":
         import browser
-        browser.review(lookup(args.id), candidate.contact(DATA), DATA / "answers.sqlite3")
+        browser.review(lookup(args.id), candidate.contact(DATA), DATA / "answers.sqlite3",
+                       resume_path=candidate.resume_file(DATA),
+                       profile_dir=DATA / browser.CHROME_PROFILE_DIR)
         print("Status unchanged. Record a confirmed submission with ./jobs track", args.id, "applied")
     else:
         events = (tracking.history(DB, args.id) if args.action == "history"

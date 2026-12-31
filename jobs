@@ -13,7 +13,7 @@ case "${1:-}" in
     if [ "$command" = smoke ]; then set -- --smoke; fi
     exec env -i HOME="$HOME" PATH="$PATH" TMPDIR="${TMPDIR:-/tmp}" LANG=en_US.UTF-8 \
       .local/hermes-venv/bin/python harness.py "$@" ;;
-  start|refresh|list|draft|track|tracker|history|fill|doctor) exec .local/venv/bin/python jobs.py "$@" ;;
+  start|refresh|list|draft|track|tracker|history|fill|doctor|unload) exec .local/venv/bin/python jobs.py "$@" ;;
   demo) exec .local/venv/bin/python inference.py < sample.json ;;
-  *) echo 'Usage: ./jobs {start | doctor | refresh | list | ask [question] | draft ID | track ID STAGE | tracker | history ID | profile | fill ID | demo | smoke}' ;;
+  *) echo 'Usage: ./jobs {start | doctor | refresh | list | ask [--no-think] [question] | draft ID [ID ...] | unload | track ID STAGE | tracker | history ID | profile | fill ID | demo | smoke}' ;;
 esac

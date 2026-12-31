@@ -82,12 +82,14 @@ def answer(q, profile):
         return profile.get("first_name"), "First name on résumé · editable default"
     if q.get("alias") == "current or latest employer":
         return facts.get("latest"), facts.get("employment")
-    if re.fullmatch(r"(?:your )?current (company|employer)(?: \(if applicable\))?", text):
+    if q.get("alias") == "current employer" or re.fullmatch(
+            r"(?:your )?current (company|employer)(?: \(if applicable\))?", text):
         return facts.get("current"), facts.get("employment")
     if text in {"current title", "current job title", "current position"}:
         return facts.get("current_title"), facts.get("employment")
-    if text in {"country", "country of residence", "what country are you based in",
-                "in which country are you based", "what country do you live in"}:
+    if q.get("alias") == "country of residence" or text in {
+            "country", "country of residence", "what country are you based in",
+            "in which country are you based", "what country do you live in"}:
         return country, facts.get("location")
     if text in {"what country and time zone are you based in", "country and time zone"}:
         if country and facts.get("timezone"):
@@ -107,12 +109,13 @@ def answer(q, profile):
 def apply(group, profile):
     if group["answer"] is not None or group.get("suppressed"):
         return
-    q = group["forms"][0]
     facts = profile.get("resume_facts", {})
-    match = answer(q, profile)
-    if match and match[0] and (not q["options"] or match[0] in q["options"]):
-        group.update(answer=match[0], evidence=match[1])
-        return
+    for q in group["forms"]:
+        match = answer(q, profile)
+        if match and match[0] and (not q["options"] or match[0] in q["options"]):
+            group.update(answer=match[0], evidence=match[1])
+            return
+    q = group["forms"][0]
     text = q["label"].casefold()
     if "country and time zone" in text and facts.get("country"):
         group.update(prefix=facts["country"] + ", ", hint="Your country is known. Add your time zone.")
