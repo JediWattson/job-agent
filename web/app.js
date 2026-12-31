@@ -3,6 +3,7 @@ const $ = id => document.getElementById(id);
 const contacts = ["first_name","last_name","email","phone"];
 const prefs = ["roles","skills","regions","exclude"];
 const selected = new Set(), skipped = new Set(), pending = new Map();
+let uploadedFacts;
 let state, scanned = null, tab, fileBusy = false;
 for(const b of document.querySelectorAll("nav button")) b.disabled=true;
 function el(tag,text,cls) {
@@ -52,7 +53,9 @@ $("file").onchange=async()=>{
     const encoded=await new Promise((resolve,reject)=>{
       const r=new FileReader(); r.onload=()=>resolve(r.result.split(",")[1]);r.onerror=()=>reject(r.error);r.readAsDataURL(file);
     });
-    loadProfile(await api("extract",{data:encoded,filename:file.name}));
+    const upload=await api("extract",{data:encoded,filename:file.name});
+    uploadedFacts=upload.profile.resume_facts;
+    loadProfile(upload);
     $("filename").textContent=file.name;
     $("edit").open=true;
   });
@@ -61,7 +64,8 @@ $("file").onchange=async()=>{
 const values=keys=>Object.fromEntries(keys.map(k=>[k,$(k).value]));
 $("save").onclick=()=>busy($("save"),async()=>{
   if(fileBusy) return;
-  state=await api("profile",{profile:values(contacts),resume:$("resume").value,search:{...values(prefs),remote:$("remote").checked}});
+  state=await api("profile",{resume_facts:uploadedFacts,profile:values(contacts),resume:$("resume").value,search:{...values(prefs),remote:$("remote").checked}});
+  uploadedFacts=undefined;
   selected.clear(); scanned=null; $("filter").value="";
   $("count").textContent=state.jobs.length;
   go("jobs");
@@ -122,32 +126,51 @@ function card(group,forms){
   const saved=group.answer!==null, q=forms[0], box=el("article",null,"card");
   const line=el("div",null,"line");
   line.append(el("small", [...new Set(forms.map(f=>f.company))].join(", ")),
-     el("span",saved?"Saved":forms.length>1?"Asked "+forms.length+" times":q.required?"Required":"Unanswered","badge"));
+     el("span",group.evidence?"From résumé":saved?"Saved":forms.length>1?"Asked "+forms.length+" times":q.required?"Required":"Unanswered","badge"));
   box.append(line,el("h3",q.label));
+  if(q.description) box.append(el("p",q.description));
+  if(group.evidence) box.append(el("p",group.evidence,"source"));
+  if(group.hint) box.append(el("p",group.hint,"source"));
   const details=el("details");
   const scope=q.scope==="all"?"Reusable on matching forms":q.scope===q.job_id?"For this listing":q.scope.includes("@")?"Same employer and location":"For this employer";
   details.append(el("summary",scope+" · "+forms.length+(forms.length===1?" job":" jobs")));
   for(const f of forms) details.append(el("p",f.company+" · "+f.title+" · "+f.location+"\n"+f.label+(f.required?" (required)":"")));
   box.append(details);
-  const field=el(q.options.length?"select":"textarea");
+  const multi=q.kind==="multi";
+  const field=el(multi?"fieldset":q.options.length?"select":"textarea");
+  const initial=pending.get(group.id)??group.answer??group.prefix??"";
   field.setAttribute("aria-label",q.label);
-  if(q.options.length){
-    field.append(new Option("Choose an answer",""));
-    for(const option of q.options) field.append(new Option(option,option));
-  } else {field.rows=2;field.placeholder="Your answer";field.maxLength=6000}
-  field.value=pending.get(group.id)??group.answer??"";
-  field.oninput=()=>pending.set(group.id,field.value);
+  if(multi){
+    field.append(el("legend","Select all that apply"));
+    for(const option of q.options){
+      const label=el("label",null,"check"), checkbox=el("input");
+      checkbox.type="checkbox"; checkbox.value=option;
+      checkbox.checked=Array.isArray(initial)&&initial.includes(option);
+      label.append(checkbox,document.createTextNode(option));field.append(label);
+    }
+  }else{
+    if(q.options.length){
+      field.append(new Option("Choose an answer",""));
+      for(const option of q.options) field.append(new Option(option,option));
+    }else {field.rows=2;field.placeholder="Your answer";field.maxLength=6000}
+    field.value=initial;
+  }
+  const read=()=>multi?Array.from(field.querySelectorAll("input:checked"),c=>c.value):field.value;
+  field.oninput=()=>pending.set(group.id,read());
   const actions=el("div",null,"actions");
   async function update(answer){
-    if(answer!==null&&!answer.trim()) throw new Error("Enter an answer or skip this question.");
+    if(answer!==null&&(multi?!answer.length:!answer.trim()||answer.trim()===group.prefix?.trim())) throw new Error("Enter an answer or skip this question.");
     const result=await api("answer",{id:group.id,answer});
     state.groups=result.groups;pending.delete(group.id);renderQuestions();
     message(answer===null?"Answer removed.":"Answer saved on this Mac.");
     setTimeout(()=>{if(!$("message").className) message()},2200);
   }
-  actions.append(button(saved?"Update answer":"Save answer",()=>update(field.value),"primary"));
+  actions.append(button(saved?"Update answer":"Save answer",()=>update(read()),"primary"));
+  if(!saved&&group.suggestion) actions.append(button("Use résumé summary",()=>{
+    field.value=group.suggestion;field.oninput();field.focus();
+  }));
   if(saved) {
-    actions.append(button("Copy",async()=>{await navigator.clipboard.writeText(field.value);message("Copied.")}),
+    actions.append(button("Copy",async()=>{await navigator.clipboard.writeText(multi?read().join(", "):read());message("Copied.")}),
       button("Forget",()=>{if(confirm("Remove this saved answer for all matching applications?"))return update(null)}));
   } else actions.append(button("Skip for now",()=>{skipped.add(group.id);box.hidden=true}));
   box.append(field,actions);
@@ -168,8 +191,13 @@ function renderQuestions(){
     else {list.append(item);unanswered++}
   }
   $("stats").textContent=total+" prompts  /  "+unanswered+" unanswered  /  "+ready.length+" saved";
-  if(!library&&ready.length)list.append(el("h2","Ready to reuse"));
-  list.append(...ready);
+  if(library)list.append(...ready);
+  else if(ready.length){
+    const known=el("details",null,"known");
+    known.append(el("summary","Review "+ready.length+" answers already available"),...ready);
+    list.prepend(known);
+    if(!unanswered)list.append(el("p","No more unanswered questions in this selection.","empty"));
+  }
   if(!list.childElementCount) list.append(el("p",library?"Saved answers will appear here.":scanned?"No supported questions found. Check the employer forms for additional fields.":"Select jobs under Matches, then choose Read questions.","empty"));
 }
 api("state").then(data=>{
@@ -179,5 +207,5 @@ api("state").then(data=>{
   for(const id of prefs) $(id).value=data.search[id];
   $("remote").checked=data.search.remote;
   $("count").textContent=data.jobs.length;
-  go(data.resume?"jobs":"profile");
+  go(location.hash==="#questions"?"questions":data.resume?"jobs":"profile");
 }).catch(e=>message(e.message,true));

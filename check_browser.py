@@ -1,6 +1,7 @@
 """Offline Chrome check with a fictional identity. All requests are intercepted."""
 from playwright.sync_api import sync_playwright
 
+from questions import ashby_fields
 from browser import fill, plan, text_plan, fill_answers
 
 ADDRESS = "https://job-boards.greenhouse.io/example/jobs/123"
@@ -43,6 +44,16 @@ def main():
         assert page.locator("#link").input_value() == "https://example.org/demo"
         assert not page.locator("#auth").input_value()
         assert not page.evaluate("window.sent")
+        page.set_content("""
+          <div><label for="project">Tell us more</label>
+          <div class="ashby-application-form-question-description"><p>What did you lead?</p>
+          <p>Describe the impact.</p></div><textarea required id="project"></textarea></div>
+          <div><label for="second">Details</label><span id="hint">A separate question</span>
+          <input id="second" aria-describedby="hint"></div>""")
+        project, second = ashby_fields(page)
+        assert project["label"] == "Tell us more" and project["required"]
+        assert " ".join(project["description"].split()) == "What did you lead? Describe the impact."
+        assert second["description"] == "A separate question"
         chrome.close()
         print("Chrome offline form check passed")
 

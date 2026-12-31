@@ -51,6 +51,11 @@ def save_profile(body):
                 raise ValueError("Include at least one experience line of 30–500 characters.")
             path = DATA / "profile.json"
             saved = json.loads(path.read_text()) if path.exists() else {}
+            if "resume_facts" in body:
+                facts = body["resume_facts"]
+                if not isinstance(facts, dict) or not all(isinstance(v, str) for v in facts.values()):
+                    raise ValueError("Invalid résumé facts")
+                saved["resume_facts"] = facts
             saved.update({key: contact[key].strip() for key in ("first_name","last_name","email","phone")})
             write(path, json.dumps(saved, indent=2) + "\n")
             write(DATA / "resume.txt", resume + "\n")

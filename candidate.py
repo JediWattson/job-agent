@@ -5,6 +5,7 @@ import re
 import subprocess
 
 import inference
+import resume_facts
 
 
 def extract(text):
@@ -18,6 +19,7 @@ def extract(text):
     profile = {"first_name": name[0] if len(name) == 2 else "",
                "last_name": name[-1] if len(name) == 2 else "",
                "email": email[0] if email else "", "phone": phone[0] if phone else "",
+               "resume_facts": resume_facts.extract(text),
                "work_authorization": None, "needs_sponsorship": None}
     return profile, experience
 
