@@ -1,0 +1,45 @@
+"""Local profile import. Contact details stay separate from the model input."""
+import json
+from pathlib import Path
+import re
+import subprocess
+
+import inference
+
+
+def extract(text):
+    lines = [s.strip() for s in text.splitlines() if s.strip()]
+    name = lines[0].split() if lines else []
+    email = re.search(r"[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}", text)
+    phone = re.search(r"(?:\+?1[ .-]?)?\(?\d{3}\)?[ .-]\d{3}[ .-]\d{4}", text)
+    experience = inference.bullets(text)
+    if not experience:
+        raise ValueError("No usable experience bullets in the PDF")
+    profile = {"first_name": name[0] if len(name) == 2 else "",
+               "last_name": name[-1] if len(name) == 2 else "",
+               "email": email[0] if email else "", "phone": phone[0] if phone else "",
+               "work_authorization": None, "needs_sponsorship": None}
+    return profile, experience
+
+
+def import_pdf(data, source):
+    profile_path, resume = data / "profile.json", data / "resume.txt"
+    if profile_path.exists() or resume.exists():
+        raise ValueError("Existing profile or résumé. Edit the files in .local to avoid overwriting them.")
+    text = subprocess.check_output(["pdftotext", "-layout", str(Path(source).resolve()), "-"], text=True)
+    profile, bullets = extract(text)
+    profile_path.write_text(json.dumps(profile, indent=2) + "\n")
+    resume.write_text("".join("- " + line + "\n" for line in bullets))
+
+
+def contact(data):
+    path = data / "profile.json"
+    profile = json.loads(path.read_text()) if path.exists() else {}
+    fields = {key: profile.get(key, "").strip() for key in ("first_name","last_name","email","phone")}
+    fields["full_name"] = " ".join([fields["first_name"], fields["last_name"]]).strip()
+    return {k: v for k, v in fields.items() if v}
+
+
+def experience(data):
+    path = data / "resume.txt"
+    return inference.bullets(path.read_text()) if path.exists() else []

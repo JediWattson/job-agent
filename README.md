@@ -4,12 +4,13 @@ A local job search assistant for Apple Silicon. [Hermes Agent](https://github.co
 
 ## Use this Mac
 
-The environments, model and initial cache are installed here. From the project directory run these commands one at a time.
+The installed command works from any directory. Refreshes are manual only. Run one model command at a time.
 
 ```sh
-./jobs list --limit 5
-./jobs ask "List matches, read the first listing and summarize the requirements with its ID."
-./jobs demo
+job-agent doctor
+job-agent list --limit 5
+job-agent ask "List matches, read the first listing and summarize the requirements with its ID."
+job-agent demo
 ```
 
 Edit `.local/config.toml` to change the search. The example looks for remote engineering roles with US, North America or global location tags. Treat compensation as a hint. The floor flags low or missing ranges for review. A posted range may apply to another region. Location matching uses text, so verify eligibility in the original posting.
@@ -19,18 +20,28 @@ Edit `.local/config.toml` to change the search. The example looks for remote eng
 - `./jobs ask "…"` starts a fresh Hermes session. Its two read-only tools list the first five matches and read a matching ID, including IDs supplied from the CLI. Descriptions are limited to the first 6,000 characters. Tool results are untrusted. Verify summaries before acting.
 - `./jobs demo` generates a draft for a fictional candidate. For an actual draft, put only approved experience bullets in `.local/resume.txt`, one per line prefixed with a hyphen. Run `./jobs draft greenhouse/company/123` with an actual ID. This uses MLX directly and inserts selected résumé lines verbatim. Review generated language and missing qualifications. No résumé is configured by default.
 
+## Candidate and application workflow
+
+- `job-agent profile` shows configured fields without printing contact details. To seed a blank profile, use `job-agent profile --import-pdf /path/to/resume.pdf` with Poppler's pdftotext installed. Review the extracted name, email and phone in `.local/profile.json` and experience in `.local/resume.txt`. The importer assumes a two-part name on the first line and bullet points. It refuses to overwrite either file. Hermes receives the experience bullets when configured. Declaration fields stay unset.
+- `job-agent track ID saved --note "Review requirements"` records a change. `job-agent tracker` shows the latest state and `job-agent history ID` includes notes and draft versions. The event log survives manual refreshes and closed listings. Generating a draft records the drafted stage.
+- `job-agent fill ID` opens a temporary Chrome session for a direct Ashby or Greenhouse form. Review the URL and detected fields in Terminal. The literal confirmation FILL enters only the displayed contact fields. Sites can read them immediately. Uploads, legal questions and submission remain manual. Custom employer pages are unsupported. Closing the temporary browser discards its session.
+- After verifying a submission, use `job-agent track ID applied`. Other stages include interview, offer, rejected, withdrawn and skipped. These and applied leave the default shortlist. Use `job-agent list --all` for all current matches. Mark saved to reopen a job.
+
+## Local runtime
+
 The harness starts a loopback MLX server for one question and stops it on exit. The [custom provider](https://hermesagent.com/docs/integrations/providers) uses a placeholder local key. No cloud model credentials are needed. The configured 65,536-token context meets the Hermes minimum. Usual calls are much shorter. Full-window memory use has not been validated. The harness checks the tool allowlist before inference. It has no terminal, browser, file-writing or submission tools. Run one model command at a time on a 16 GB Mac.
 
 The ignored `.local/` directory holds the model, generated Hermes configuration and logs, SQLite database, virtual environments and any private files. Hermes may log questions locally. Edit `.local/config.toml` rather than the generated Hermes config. Never put private data in tracked examples. No scheduling or automatic submissions are enabled.
 
 ## Fresh checkout
 
-Install Python 3.12 for MLX and Python 3.14 for Hermes, plus Git, on Apple Silicon. Run `./setup.sh` from this directory. It creates both environments, installs the pinned Hermes checkout in editable mode and downloads the 9B model once. It preserves existing search settings. Run `./jobs refresh` to create the listing snapshot.
+Install Python 3.12 for MLX and Python 3.14 for Hermes, plus Git, on Apple Silicon. Run `./setup.sh` from this directory. It creates both environments, installs the pinned Hermes checkout in editable mode and downloads the 9B model once. It preserves existing search settings. Run `./install-cli.sh` to link the command into `~/.local/bin` on your PATH. Run `./jobs refresh` to create the listing snapshot. Form filling requires Google Chrome.
 
 ## Verification
 
 ```sh
 .local/venv/bin/python -m unittest -v
+.local/venv/bin/python check_browser.py
 ./jobs smoke
 ```
 

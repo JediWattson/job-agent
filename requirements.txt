@@ -2,3 +2,4 @@ mlx==0.33.0
 mlx-lm==0.32.2
 transformers==5.27.1
 requests==2.34.2
+playwright==1.66.1

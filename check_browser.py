@@ -1,0 +1,40 @@
+"""Offline Chrome check with a fictional identity. All requests are intercepted."""
+from playwright.sync_api import sync_playwright
+
+from browser import fill, plan
+
+ADDRESS = "https://job-boards.greenhouse.io/example/jobs/123"
+HTML = """<form onsubmit="window.sent=true;return false">
+<label>First Name *<input id="first"></label>
+<label>Last Name<input value="existing" id="last"></label>
+<label>Email<input type=email id="email"></label>
+<label>Phone<input style="display:none"></label>
+<label>Full name<input type=file></label>
+<label>Work authorization<input id="auth"></label>
+<button>Submit</button></form>"""
+
+
+def main():
+    values = dict(first_name="Demo",last_name="Person",full_name="Demo Person",
+                  email="demo@example.org",phone="5551234567")
+    with sync_playwright() as pw:
+        chrome = pw.chromium.launch(channel="chrome", headless=True)
+        page = chrome.new_page(service_workers="block")
+        page.route("**/*", lambda route: route.fulfill(body=HTML, content_type="text/html")
+                   if route.request.url == ADDRESS else route.abort())
+        page.goto(ADDRESS)
+        keys = plan(page, values)
+        assert set(keys) == {"first_name","email"}
+        assert not fill(page, "greenhouse/example/123", values, [])
+        assert len(fill(page, "greenhouse/example/123", values, keys)) == 2
+        assert page.locator("#first").input_value() == "Demo"
+        assert page.locator("#email").input_value() == values["email"]
+        assert page.locator("#last").input_value() == "existing"
+        assert not page.locator("#auth").input_value()
+        assert not page.evaluate("window.sent")
+        chrome.close()
+        print("Chrome offline form check passed")
+
+
+if __name__ == "__main__":
+    main()
