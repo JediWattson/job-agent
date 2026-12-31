@@ -1,0 +1,12 @@
+.local/
+.venv*/
+__pycache__/
+*.py[cod]
+*.egg-info/
+*.db*
+*.sqlite*
+.env*
+*.log
+*.pdf
+*.docx
+.DS_Store

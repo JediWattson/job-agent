@@ -1,0 +1,14 @@
+#!/bin/sh
+set -eu
+umask 077
+cd "$(dirname "$0")"
+case "${1:-}" in
+  ask|smoke)
+    command="$1"; shift
+    if [ "$command" = smoke ]; then set -- --smoke; fi
+    exec env -i HOME="$HOME" PATH="$PATH" TMPDIR="${TMPDIR:-/tmp}" LANG=en_US.UTF-8 \
+      .local/hermes-venv/bin/python harness.py "$@" ;;
+  refresh|list|draft) exec .local/venv/bin/python jobs.py "$@" ;;
+  demo) exec .local/venv/bin/python inference.py < sample.json ;;
+  *) echo 'Usage: ./jobs {refresh | list | ask [question] | draft ID | demo | smoke}' ;;
+esac

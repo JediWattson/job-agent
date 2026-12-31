@@ -1,0 +1,19 @@
+# Copy to .local/config.toml for local changes. No actual candidate data here.
+[model]
+port = 18293
+context_length = 65536
+max_tokens = 512
+max_iterations = 4
+
+[boards]
+ashby = ["linear", "ramp", "notion", "vanta", "posthog", "replit", "supabase", "openai", "sentry", "clerk", "elevenlabs"]
+greenhouse = ["stripe", "gitlab", "discord", "grafanalabs", "cloudflare", "coinbase", "reddit", "datadog", "twilio", "figma", "anthropic", "vercel"]
+
+# Starter search only. Empty strings disable text filters. Pay is a hint.
+[search]
+roles = "frontend, front end, fullstack, full stack, full-stack, software engineer"
+exclude = "intern, director"
+regions = "US, USA, United States, North America, Global"
+remote = true
+skills = "React, TypeScript, JavaScript, Node.js, GraphQL, Next.js"
+floor = 0
