@@ -105,7 +105,7 @@ class PosttrainDataTests(unittest.TestCase):
             self.assertEqual(manifest["train_postings_used"], 1)
             self.assertEqual(
                 set(manifest["tasks"].keys()),
-                {"screen", "answer", "evidence", "extract", "match_questions", "verify_form", "draft"},
+                {"screen", "answer", "evidence", "extract", "match_questions", "verify_form", "draft", "agent_fill"},
             )
             # Profile keys must be strictly disjoint from held-out eval profiles.
             self.assertTrue(set(pd.TRAIN_PROFILES).isdisjoint(set(pe.PROFILES)))

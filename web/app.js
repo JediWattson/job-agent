@@ -504,10 +504,13 @@ function renderFill(){
     const stats=[s.filled+" of "+s.total+" fields filled"];
     if(s.required_missing) stats.push(s.required_missing+" required missing");
     if(s.optional_empty) stats.push(s.optional_empty+" optional empty");
+    const optionalFields=v.optional_fields||[];
     if(!v.issues.length){
       panel.append(el("p","Looks ready to submit · "+stats.join(" · ")+(v.model_note?" ("+v.model_note+")":""),"source"));
     }else{
       panel.append(el("p",stats.join(" · ")+(v.model_note?" · "+v.model_note:"")));
+    }
+    if(v.issues.length||optionalFields.length){
       const vlist=el("div",null,"verify-list");
       const applyResolved=res=>{
         state.fill=res.fill;
@@ -532,11 +535,14 @@ function renderFill(){
       },"ghost");
       const batchReaders=[];
       let syncBatch=()=>{};
-      for(const issue of v.issues){
-        const row=el("div",null,"verify-item "+(issue.severity==="error"?"err":"wrn"));
+      const buildVerifyRow=issue=>{
+        const isOpt=issue.severity==="optional";
+        const row=el("div",null,"verify-item "+(isOpt?"opt":issue.severity==="error"?"err":"wrn"));
         const title=el("strong",issue.field);
-        title.append(el("small"," · "+(issue.severity==="error"?"Fix before submitting":"Review")+" · "+(issue.source==="qwen"?"Qwen":"Form check")));
-        row.append(title,el("p",issue.message));
+        title.append(el("small"," · "+(isOpt?"Optional":(issue.severity==="error"?"Fix before submitting":"Review")+" · "+(issue.source==="qwen"?"Qwen":"Form check"))));
+        row.append(title);
+        if(!isOpt) row.append(el("p",issue.message));
+        else if(issue.description) row.append(el("p",issue.description));
         const fix=el("div",null,"verify-fix");
         if(issue.kind==="file"){
           const act=el("div",null,"actions");
@@ -559,7 +565,7 @@ function renderFill(){
           },"primary"));
           fix.append(act);
         }else if(issue.kind){
-          let input, counter=null, asyncMenu=null, isMultiCheckbox=issue.kind==="checkbox"&&issue.options&&issue.options.length;
+          let input, counter=null, asyncMenu=null, isMultiCheckbox=(issue.kind==="checkbox"||issue.multi)&&issue.options&&issue.options.length;
           let isAsyncSelect=issue.kind==="combobox"&&!(issue.options&&issue.options.length);
           if(isMultiCheckbox){
             input=el("fieldset",null,"verify-multi");
@@ -645,7 +651,7 @@ function renderFill(){
             const val=readValue();
             if(!hasValue(val)) return null;
             return {
-              field:issue.field, kind:issue.kind, value:val,
+              field:issue.field, kind:issue.kind, multi:!!issue.multi, value:val,
               save:saveCb?saveCb.checked:false,
               contact_key:issue.contact_key||null,
               options:issue.options||[],
@@ -661,7 +667,7 @@ function renderFill(){
             if(!payload) throw new Error(isMultiCheckbox?"Select at least one option first.":"Enter or choose an answer first.");
             const res=await api("fill_resolve",payload);
             applyResolved(res);
-          },"primary");
+          },isOpt?"":"primary");
           if(saveCb) saveCb.onchange=()=>{btn.textContent=saveCb.checked?"Save & fill in Chrome":"Fill in Chrome";syncBatch()};
           act.prepend(btn);
           if(issue.source==="qwen") act.append(makeDismissBtn(issue));
@@ -675,7 +681,17 @@ function renderFill(){
           fix.append(act);
         }
         if(fix.childElementCount) row.append(fix);
-        vlist.append(row);
+        return row;
+      };
+      for(const issue of v.issues) vlist.append(buildVerifyRow(issue));
+      if(optionalFields.length){
+        const optWrap=el("details",null,"known optional-fields");
+        optWrap.open=true;
+        optWrap.append(el("summary","Optional empty fields ("+optionalFields.length+")"));
+        const optList=el("div",null,"verify-list");
+        for(const item of optionalFields) optList.append(buildVerifyRow(item));
+        optWrap.append(optList);
+        vlist.append(optWrap);
       }
       if(batchReaders.length>1){
         const bar=el("div",null,"verify-batch");

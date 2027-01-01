@@ -227,8 +227,18 @@ class PostTrainEvalVerifierTests(unittest.TestCase):
         with TemporaryDirectory() as tmp:
             suite = pe.build_suite(data=Path(tmp))
         tasks = {item["task"] for item in suite}
-        self.assertEqual(tasks, {"screen", "answer", "evidence", "extract", "match_questions", "verify_form", "draft"})
+        self.assertEqual(tasks, {"screen", "answer", "evidence", "extract", "match_questions", "verify_form", "draft", "agent_fill"})
         self.assertGreaterEqual(len(suite), 100)
+        af = pe.verify_agent_fill(
+            '{"answers":[{"id":1,"answer":"Austin, Texas, United States","reason":"ok"}]}',
+            pe.AGENT_FILL_CASES[0],
+        )
+        self.assertTrue(af["ok"])
+        af_bad = pe.verify_agent_fill(
+            '{"answers":[{"id":1,"answer":"Austin, Manitoba, Canada","reason":"wrong"}]}',
+            pe.AGENT_FILL_CASES[0],
+        )
+        self.assertFalse(af_bad["ok"])
 
     def test_verify_exact_kv_and_extract(self):
         ok = pe.verify_exact_kv('{"decision":"pass"}', "decision", "pass")

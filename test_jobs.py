@@ -40,6 +40,16 @@ class JobTests(unittest.TestCase):
         self.assertEqual([r["score"] for r in ranked], [3, 1])
         self.assertTrue(all(r["pay_review"] for r in ranked))
 
+    def test_us_region_matches_states_and_cities_without_false_positives(self):
+        us_search = dict(SEARCH, regions="US", remote=False)
+        yes = ["San Francisco, CA", "Austin, TX; Boston, MA", "Atlanta, Georgia · Remote",
+               "Washington, DC", "Chicago", "New York City", "Remote (US)"]
+        no = ["London, UK", "Remote in Germany", "Toronto, CA", "Dublin, Ireland", "Berlin, Germany"]
+        for loc in yes:
+            self.assertIsNotNone(boards.rank(dict(ROW, location=loc), us_search), loc)
+        for loc in no:
+            self.assertIsNone(boards.rank(dict(ROW, location=loc), us_search), loc)
+
     @patch("boards.requests.get")
     def test_hybrid_flag(self, get):
         get.return_value.json.return_value = {"jobs": [dict(id="123", location="USA",

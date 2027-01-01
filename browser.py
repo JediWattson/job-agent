@@ -305,6 +305,45 @@ def set_field_value(page, job_id, label, kind, value, contact_key=None, resume_p
         combo = _find_combobox_any(page, label)
         if combo is None:
             raise ValueError(f"Could not find dropdown for {label!r}.")
+        if isinstance(value, (list, tuple)):
+            targets = [str(x).strip() for x in value if str(x).strip()]
+            if not targets:
+                raise ValueError(f"Select at least one option for {label!r}.")
+            want_low = {t.lower() for t in targets}
+            sel_box = combo.locator("xpath=ancestor::div[contains(@class,'select')][1]")
+            if sel_box.count() == 1:
+                for _ in range(20):
+                    chips = sel_box.locator(".select__multi-value")
+                    removed = False
+                    for idx in range(chips.count()):
+                        chip = chips.nth(idx)
+                        txt = (chip.locator(".select__multi-value__label").inner_text() or "").strip().lower()
+                        if txt and txt not in want_low:
+                            rm = chip.locator(".select__multi-value__remove")
+                            if rm.count():
+                                rm.first.click(timeout=2000)
+                                page.wait_for_timeout(80)
+                                removed = True
+                                break
+                    if not removed:
+                        break
+            existing = set()
+            if sel_box.count() == 1:
+                existing = {
+                    (sel_box.locator(".select__multi-value__label").nth(i).inner_text() or "").strip().lower()
+                    for i in range(sel_box.locator(".select__multi-value__label").count())
+                }
+            picked = 0
+            for item in targets:
+                if item.lower() in existing:
+                    picked += 1
+                    continue
+                if _fill_combobox(page, combo, item, mode="exact"):
+                    picked += 1
+                    existing.add(item.lower())
+            if not picked:
+                raise ValueError(f"No matching dropdown options found for {label!r}.")
+            return label
         mode = _combobox_mode(label, value, contact_key=contact_key)
         if not _fill_combobox(page, combo, value, mode=mode):
             raise ValueError(f"No matching dropdown option found for {label!r} with {value!r}.")
@@ -1215,7 +1254,8 @@ def inspect_form(page):
         if (combo && combo.getClientRects().length) {
           handledEls.add(combo);
           const val = comboVal(combo);
-          add({label, description: desc, kind: 'combobox', required: isReq(title, combo, box),
+          const isMulti = !!(box.querySelector('.select__value-container--is-multi') || combo.getAttribute('aria-multiselectable') === 'true');
+          add({label, description: desc, kind: 'combobox', multi: isMulti, required: isReq(title, combo, box),
                value: val, filled: !!val, options: []});
           continue;
         }
@@ -1274,9 +1314,10 @@ def inspect_form(page):
           add({label, description: secHint(el), kind: 'select', required: isReq(lbl, el), value: val, filled: !!val, options: opts});
         } else {
           const isCombo = el.getAttribute('role') === 'combobox';
+          const isMulti = isCombo && !!(el.closest('.select, .select-shell')?.querySelector('.select__value-container--is-multi') || el.getAttribute('aria-multiselectable') === 'true');
           const kind = isCombo ? 'combobox' : el.tagName === 'TEXTAREA' ? 'textarea' : (el.type || 'text');
           const val = isCombo ? comboVal(el) : (el.value || '').trim();
-          add({label, description: secHint(el), kind, required: isReq(lbl, el), value: val, filled: !!val,
+          add({label, description: secHint(el), kind, multi: isMulti, required: isReq(lbl, el), value: val, filled: !!val,
                options: [], max_length: isCombo ? null : maxLen(el)});
         }
       }
@@ -1641,6 +1682,7 @@ def _collect_agent_fields(page, profile=None, saved_answers=(), resume_path=None
             "label": label,
             "description": f.get("description", ""),
             "kind": f.get("kind", "text"),
+            "multi": bool(f.get("multi")),
             "required": bool(f.get("required")),
             "max_length": f.get("max_length"),
             "options": list(f.get("options") or []),
@@ -1707,6 +1749,7 @@ def plan_agent_fill(empty_fields, job=None, profile=None, resume_bullets=(),
                         "label": f["label"],
                         "description": f.get("description", "")[:240],
                         "kind": f["kind"],
+                        "multi": True if f.get("multi") else None,
                         "required": bool(f.get("required")),
                         "max_length": f.get("max_length"),
                         "options": (f.get("options") or [])[:15],
@@ -1797,7 +1840,7 @@ def plan_agent_fill(empty_fields, job=None, profile=None, resume_bullets=(),
                     chunk_decisions.append({"field": entry["field"], "kind": "file", "reason": entry["reason"]})
                     continue
                 opts = meta.get("options") or []
-                if meta["kind"] == "checkbox" and opts:
+                if (meta["kind"] == "checkbox" or meta.get("multi")) and opts:
                     raw_items = val_raw if isinstance(val_raw, list) else [val_raw]
                     picked = []
                     for part in raw_items:
@@ -1812,14 +1855,14 @@ def plan_agent_fill(empty_fields, job=None, profile=None, resume_bullets=(),
                     seen.add(key)
                     entry = {
                         "field": meta["label"],
-                        "kind": "checkbox",
-                        "value": picked if len(picked) > 1 else picked[0],
+                        "kind": meta["kind"],
+                        "value": picked if (len(picked) > 1 or meta.get("multi")) else picked[0],
                         "reason": " ".join(str(item.get("reason") or "Decided by Qwen agent").split())[:120],
                         "seed_queries": [],
                         "source": "qwen_agent",
                     }
                     decisions.append(entry)
-                    chunk_decisions.append({"field": entry["field"], "kind": "checkbox", "reason": entry["reason"]})
+                    chunk_decisions.append({"field": entry["field"], "kind": meta["kind"], "reason": entry["reason"]})
                     continue
                 if opts:
                     idx = _match_option(opts, val, mode=_combobox_mode(meta["label"], val))
@@ -1873,6 +1916,13 @@ def _execute_agent_decisions(page, job_id, decisions, resume_path=None):
                     "reason": dec["reason"], "source": "qwen_agent",
                 })
             elif kind == "combobox":
+                if isinstance(value, (list, tuple)):
+                    set_field_value(page, job_id, label, "combobox", value)
+                    completed.append({
+                        "field": label, "kind": kind, "value": ", ".join(str(v) for v in value),
+                        "reason": dec["reason"], "source": "qwen_agent",
+                    })
+                    continue
                 combo = _find_combobox_any(page, label)
                 if combo is None or not _combo_empty(combo):
                     continue
@@ -2235,8 +2285,10 @@ class FillSession:
             snap = inspect_form(self._page)
             probed = 0
             for f in snap:
-                if (f.get("kind") == "combobox" and not f.get("filled") and f.get("required")
-                        and not f.get("options") and probed < 15):
+                if (f.get("kind") == "combobox" and not f.get("filled")
+                        and not f.get("options") and probed < 20):
+                    if not f.get("required") and (DEMOGRAPHIC_LABEL.search(f["label"]) or CONSENT_LABEL.search(f["label"])):
+                        continue
                     if _combobox_mode(f["label"]) != "exact":
                         continue
                     opts, _ = _probe_combobox_options(self._page, f["label"], max_total=25)
@@ -2255,14 +2307,12 @@ class FillSession:
             for item in qwen_issues:
                 if item["field"].lower() not in error_fields:
                     issues.append(item)
-        by_label = {f["label"].lower(): f for f in fields}
-        for item in issues:
-            meta = by_label.get(item["field"].lower())
-            if not meta:
-                continue
+
+        def _attach_meta(item, meta):
             kind = meta["kind"]
             ckey = contact_key_for_label(meta["label"])
             item["kind"] = kind
+            item["multi"] = bool(meta.get("multi"))
             item["value"] = meta.get("value", "")
             item["options"] = list(meta.get("options") or [])
             item["required"] = bool(meta.get("required"))
@@ -2274,10 +2324,35 @@ class FillSession:
                          and not DEMOGRAPHIC_LABEL.search(meta["label"])
                          and not CONSENT_LABEL.search(meta["label"]))
             )
+
+        by_label = {f["label"].lower(): f for f in fields}
+        for item in issues:
+            meta = by_label.get(item["field"].lower())
+            if meta:
+                _attach_meta(item, meta)
+        issue_labels = {item["field"].lower() for item in issues}
+        optional_fields = []
+        for f in fields:
+            if f.get("filled") or f.get("required"):
+                continue
+            label = f["label"]
+            if label.lower() in issue_labels or DEMOGRAPHIC_LABEL.search(label):
+                continue
+            if f["kind"] == "file" and NON_RESUME_FILE.search(label):
+                continue
+            opt_item = dict(
+                field=label,
+                severity="optional",
+                source="optional",
+                message="Optional field is empty.",
+            )
+            _attach_meta(opt_item, f)
+            optional_fields.append(opt_item)
         report = dict(
             checked_at=datetime.now().astimezone().isoformat(timespec="seconds"),
             summary=summary,
             issues=issues,
+            optional_fields=optional_fields,
             model_checked=model_checked,
             model_note=model_note,
         )

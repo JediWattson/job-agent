@@ -165,7 +165,7 @@ def _enrich_verification(report, job_id):
             by_label[f["label"].lower()] = g
     profile = candidate.contact(DATA)
     rinfo = candidate.resume_file_info(DATA)
-    for item in report.get("issues", ()):
+    for item in (*report.get("issues", ()), *report.get("optional_fields", ())):
         low = item["field"].lower()
         group = by_label.get(low)
         if group:
@@ -182,7 +182,7 @@ def _enrich_verification(report, job_id):
     return report
 
 
-def _save_resolved_answer(job_id, label, kind, value, contact_key=None, options=(), description="", required=False):
+def _save_resolved_answer(job_id, label, kind, value, contact_key=None, options=(), description="", required=False, multi=False):
     if contact_key in {"first_name", "last_name", "email", "phone", "city", "country"}:
         with LOCK:
             path = DATA / "profile.json"
@@ -192,6 +192,7 @@ def _save_resolved_answer(job_id, label, kind, value, contact_key=None, options=
         return "profile"
     if browser.DEMOGRAPHIC_LABEL.search(label) or browser.CONSENT_LABEL.search(label):
         return ""
+    is_multi = bool((multi or kind == "checkbox") and options and isinstance(value, list))
     with LOCK:
         b = bank()
         existing = next(
@@ -200,11 +201,11 @@ def _save_resolved_answer(job_id, label, kind, value, contact_key=None, options=
             None,
         )
         if existing is not None:
-            q_kind = "multi" if (kind == "checkbox" and options) else None
+            q_kind = "multi" if is_multi else None
             b.save(existing, value, kind=q_kind, options=options if q_kind == "multi" else None)
             return "answers"
         job = jobs.lookup(job_id, active=False)
-        q_kind = "multi" if (kind == "checkbox" and options) else ("choice" if (kind in {"radio", "select"} or options) else "text")
+        q_kind = "multi" if is_multi else ("choice" if (kind in {"radio", "select"} or options) else "text")
         q = questions.question(job, label, options=options, required=required, kind=q_kind, description=description)
         if not q:
             return ""
@@ -219,11 +220,12 @@ def _resolve_one_issue(job_id, item):
     if not label:
         raise ValueError("Missing field label")
     kind = str(item.get("kind", "text")).strip() or "text"
+    multi = bool(item.get("multi"))
     raw_val = item.get("value", "")
     options = item.get("options") or []
     if not isinstance(options, list) or not all(isinstance(x, str) for x in options):
         raise ValueError("Invalid options")
-    if kind == "checkbox" and options and isinstance(raw_val, list):
+    if (kind == "checkbox" or multi) and options and isinstance(raw_val, list):
         val = [str(x).strip() for x in raw_val if str(x).strip()]
         if not val:
             raise ValueError("Select at least one option first.")
@@ -238,13 +240,13 @@ def _resolve_one_issue(job_id, item):
     if save and kind not in {"file", "combobox"} and (kind != "checkbox" or bool(options)):
         saved_where = _save_resolved_answer(
             job_id, label, kind, val, contact_key=ckey, options=options,
-            description=str(item.get("description", "")), required=bool(item.get("required", False)),
+            description=str(item.get("description", "")), required=bool(item.get("required", False)), multi=multi,
         )
     completed, _ = FILL.resolve_field(label, kind, val, contact_key=ckey, resume_path=resume_path)
     if save and kind == "combobox":
         saved_where = _save_resolved_answer(
             job_id, label, kind, val, contact_key=ckey, options=options,
-            description=str(item.get("description", "")), required=bool(item.get("required", False)),
+            description=str(item.get("description", "")), required=bool(item.get("required", False)), multi=multi,
         )
     return completed, saved_where
 
@@ -665,7 +667,7 @@ def api(action, body):
     if action == "prune_inactive_questions":
         db = bank()
         shortlisted = jobs.shortlist(jobs.snapshot(), jobs.settings()["search"])
-        active_ids = {j["id"] for j in shortlisted if tracking.stages().get(j["id"], "saved") in {"saved", "drafted"}}
+        active_ids = {j["id"] for j in tracking.available(shortlisted, tracking.current(jobs.DB))}
         removed = db.prune_unanswered(active_ids)
         groups = db.groups()
         return dict(removed=removed, groups=groups, applications=applications(

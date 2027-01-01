@@ -78,12 +78,47 @@ def refresh(old, sources):
     return [job for jobs in by_source.values() for job in jobs], sorted(errors)
 
 
+US_REGION_ALIASES = frozenset({"us", "usa", "u.s.", "u.s.a.", "united states", "united states of america"})
+US_STATE_CODE_RE = re.compile(
+    r"(?:,\s*|\s[-/|]\s*|\()(?:AL|AK|AZ|AR|CA|CO|CT|DE|FL|GA|HI|ID|IL|IN|IA|KS|KY|LA|ME|MD|MA|MI|MN|MS|MO|MT|NE|NV|NH|NJ|NM|NY|NC|ND|OH|OK|OR|PA|RI|SC|SD|TN|TX|UT|VT|VA|WA|WV|WI|WY|DC)(?=$|[\s,;|)/·-])"
+)
+US_PLACE_RE = re.compile(
+    r"(?<!\w)(?:"
+    r"u\.s\.a?\.?|united\s+states|us-remote|remote-us|remote\s*\(\s*us\s*\)|"
+    r"alabama|alaska|arizona|arkansas|california|colorado|connecticut|delaware|florida|hawaii|"
+    r"idaho|illinois|indiana|iowa|kansas|kentucky|louisiana|maine|maryland|massachusetts|michigan|"
+    r"minnesota|mississippi|missouri|montana|nebraska|nevada|new\s+hampshire|new\s+jersey|"
+    r"new\s+mexico|new\s+york|north\s+carolina|north\s+dakota|ohio|oklahoma|oregon|pennsylvania|"
+    r"rhode\s+island|south\s+carolina|south\s+dakota|tennessee|texas|utah|vermont|virginia|"
+    r"washington|west\s+virginia|wisconsin|wyoming|district\s+of\s+columbia|"
+    r"san\s+francisco|bay\s+area|silicon\s+valley|nyc|manhattan|brooklyn|seattle|bellevue|"
+    r"austin|boston|chicago|los\s+angeles|denver|boulder|miami|atlanta|dallas|houston|phoenix|"
+    r"philadelphia|san\s+diego|san\s+jose|palo\s+alto|mountain\s+view|menlo\s+park|sunnyvale|"
+    r"salt\s+lake\s+city|minneapolis|raleigh|durham|charlotte|nashville|pittsburgh|detroit|portland"
+    r")(?!\w)",
+    re.I,
+)
+
+
 def terms(value):
     return [s.strip().lower() for s in value.split(",") if s.strip()]
 
 
 def contains(text, term):
     return bool(re.search(r"(?<!\w)" + re.escape(term) + r"(?!\w)", text, re.I))
+
+
+def matches_region(location, region):
+    if contains(location, region):
+        return True
+    if region in US_REGION_ALIASES:
+        if US_PLACE_RE.search(location):
+            return True
+        if US_STATE_CODE_RE.search(location):
+            # Guard against "Toronto, CA" / "Montreal, CA" style country-code Canada listings.
+            if not re.search(r"\b(?:canada|toronto|vancouver|montreal|ottawa|calgary|waterloo)\b", location, re.I):
+                return True
+    return False
 
 
 def rank(job, profile):
@@ -93,9 +128,10 @@ def rank(job, profile):
     roles = terms(profile["roles"])
     if roles and not any(x in title for x in roles):
         return
-    location = job["location"].lower()
+    raw_location = job["location"]
+    location = raw_location.lower()
     regions = terms(profile["regions"])
-    if regions and not any(contains(location, r) for r in regions):
+    if regions and not any(matches_region(raw_location, r) for r in regions):
         return
     if profile["remote"] and "remote" not in location:
         return

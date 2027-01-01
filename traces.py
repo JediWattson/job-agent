@@ -160,6 +160,119 @@ def export_sft(data=DATA, out_path=None, tasks=None, statuses=("ok",)):
     return records
 
 
+def export_curated_sft(data=DATA):
+    """Export safe, feedback-curated SFT records from local traces and user feedback.
+
+    - Dismissed verify_form false positives are repaired into clean {"issues":[]} targets.
+    - Clean verify_form {"issues":[]} traces are deduplicated and refreshed with current VERIFY_SYSTEM.
+    - Confirmed match_questions merges from user feedback become compact shortlist SFT pairs.
+    Historical unconfirmed/false-positive verify_form error traces are never exported.
+    """
+    import browser
+    import questions
+
+    path = db_path(data)
+    if not path.exists():
+        return []
+    records = []
+    seen = set()
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+        dismissed_fields = set()
+        merged_pairs = []
+        for task, outcome, payload_raw in db.execute(
+            "SELECT task, outcome, payload FROM feedback ORDER BY id"
+        ):
+            try:
+                p = json.loads(payload_raw)
+            except Exception:
+                continue
+            if task == "verify_form" and outcome == "dismissed":
+                fld = str(p.get("field") or "").strip().lower()
+                if fld:
+                    dismissed_fields.add(fld)
+            elif task == "match_questions" and outcome == "merged":
+                sl = str(p.get("source_label") or "").strip()
+                tl = str(p.get("target_label") or "").strip()
+                if sl and tl and sl.lower() != tl.lower():
+                    merged_pairs.append((
+                        sl, str(p.get("source_description") or "").strip(),
+                        tl, str(p.get("target_description") or "").strip(),
+                    ))
+
+        for sl, sd, tl, td in merged_pairs:
+            key = ("merge", sl.lower(), tl.lower())
+            if key in seen:
+                continue
+            seen.add(key)
+            user_obj = {
+                "known": [{"id": 1, "label": tl, "description": td, "kind": "choice", "options": ["Yes", "No"]}],
+                "unanswered": [{"id": 2, "label": sl, "description": sd, "kind": "choice", "options": ["Yes", "No"]}],
+            }
+            user_s = json.dumps(user_obj, ensure_ascii=False)
+            ans_s = json.dumps({
+                "matches": [{"unanswered_id": 2, "known_id": 1, "reason": "Same question phrasing."}]
+            }, separators=(",", ":"))
+            records.append({
+                "task": "match_questions",
+                "tag": "trace_feedback_merge",
+                "messages": [
+                    {"role": "system", "content": questions.MATCH_SYSTEM},
+                    {"role": "user", "content": user_s},
+                    {"role": "assistant", "content": ans_s},
+                ],
+            })
+
+        for at, task, status, req_raw, parsed_raw in db.execute(
+            "SELECT at, task, status, request, parsed FROM traces WHERE task='verify_form' AND status='ok' ORDER BY id DESC"
+        ):
+            try:
+                req = json.loads(req_raw)
+                parsed = json.loads(parsed_raw) if parsed_raw else {}
+                msgs = req.get("messages") or []
+                user_obj = json.loads(msgs[1]["content"]) if len(msgs) >= 2 else None
+            except Exception:
+                continue
+            if not isinstance(user_obj, dict) or not isinstance(user_obj.get("fields"), list):
+                continue
+            issues = parsed.get("issues") if isinstance(parsed, dict) else None
+            if not isinstance(issues, list):
+                continue
+            # Export either genuinely clean audits or audits whose flagged field(s) were dismissed by the user.
+            if issues:
+                flagged = {str(it.get("field") or "").strip().lower() for it in issues if isinstance(it, dict)}
+                if not flagged or not flagged.issubset(dismissed_fields):
+                    continue
+                tag = "trace_dismissed_repair"
+            else:
+                tag = "trace_clean_verify"
+            clean_fields = [
+                f for f in user_obj["fields"]
+                if isinstance(f, dict) and not browser.CONTACT_FIELD_RE.search(str(f.get("label") or ""))
+                and not browser.DATE_PART_LABEL_RE.search(str(f.get("label") or ""))
+            ]
+            if not clean_fields:
+                continue
+            reindexed = [{**f, "id": idx} for idx, f in enumerate(clean_fields, start=1)]
+            fp = ("verify", tuple((f.get("label", ""), f.get("value", "")) for f in reindexed))
+            if fp in seen:
+                continue
+            seen.add(fp)
+            today_s = str(user_obj.get("today") or str(at)[:10])
+            user_s = json.dumps({"today": today_s, "fields": reindexed}, ensure_ascii=False)
+            records.append({
+                "task": "verify_form",
+                "tag": tag,
+                "messages": [
+                    {"role": "system", "content": browser.VERIFY_SYSTEM},
+                    {"role": "user", "content": user_s},
+                    {"role": "assistant", "content": '{"issues":[]}'},
+                ],
+            })
+            if sum(1 for r in records if r["tag"] == "trace_clean_verify") >= 12 and tag == "trace_clean_verify":
+                continue
+    return records
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data-dir", default=str(DATA))

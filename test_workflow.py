@@ -721,6 +721,35 @@ class WorkspaceApplicationTests(unittest.TestCase):
             self.assertEqual(loc, ("file_input", 1))
             self.assertEqual(label, "Resume")
 
+    def test_question_delete_remove_job_and_prune_endpoints(self):
+        active_job = dict(JOB, title="Software Engineer", location="Remote, US",
+                          description="Build things", pay="", ceiling=0, date="2026-04-12")
+        applied_job = dict(active_job, id="greenhouse/example/999", company="DoneCo")
+        with TemporaryDirectory() as directory:
+            folder = Path(directory)
+            db = folder / "jobs.sqlite3"
+            tracking.record(db, applied_job, "applied")
+            with patch.object(workspace, "DATA", folder), \
+                    patch.object(workspace.jobs, "DB", db), \
+                    patch.object(workspace.jobs, "snapshot", return_value=[active_job, applied_job]), \
+                    patch.object(workspace.jobs, "settings", return_value={"search": {"roles": "engineer", "skills": "", "regions": "", "exclude": "", "remote": False, "hybrid": True, "floor": 0}}):
+                b = workspace.bank()
+                b.remember(active_job, [workspace.questions.question(active_job, "Why active?"),
+                                        workspace.questions.question(active_job, "Delete me?")])
+                b.remember(applied_job, [workspace.questions.question(applied_job, "Stale optional?")])
+                pruned = workspace.api("prune_inactive_questions", {})
+                self.assertEqual(pruned["removed"], 1)
+                labels = {g["forms"][0]["label"] for g in pruned["groups"]}
+                self.assertEqual(labels, {"Why active?", "Delete me?"})
+
+                del_id = next(g["id"] for g in pruned["groups"] if g["forms"][0]["label"] == "Delete me?")
+                after_del = workspace.api("delete_question", {"id": del_id})
+                self.assertEqual([g["forms"][0]["label"] for g in after_del["groups"]], ["Why active?"])
+
+                after_rm = workspace.api("remove_scanned_job", {"job_id": active_job["id"]})
+                self.assertEqual(after_rm["removed"], 1)
+                self.assertEqual(after_rm["groups"], [])
+
 
 if __name__ == "__main__":
     unittest.main()
