@@ -36,6 +36,29 @@ class AnswerTests(unittest.TestCase):
         reopened.save(number, None)
         self.assertIsNone(self.bank.groups()[0]["answer"])
 
+    def test_delete_remove_job_and_prune_unanswered_preserve_saved(self):
+        self.bank.remember(JOB, [q.question(JOB, "LinkedIn Profile*"), q.question(JOB, "Why Example?")])
+        self.bank.remember(OTHER, [q.question(OTHER, "Why Other?")])
+        by_lbl = {g["forms"][0]["label"]: g["id"] for g in self.bank.groups()}
+        self.bank.save(by_lbl["LinkedIn Profile"], "https://linkedin.com/in/demo")
+
+        # Removing JOB drops its unanswered prompt ("Why Example?") while keeping saved "LinkedIn Profile"
+        self.bank.remove_job(JOB["id"])
+        labels = {g["forms"][0]["label"] for g in self.bank.groups()}
+        self.assertIn("LinkedIn Profile", labels)
+        self.assertNotIn("Why Example?", labels)
+        self.assertIn("Why Other?", labels)
+
+        # Pruning with no active jobs drops unanswered "Why Other?" while preserving saved "LinkedIn Profile"
+        removed = self.bank.prune_unanswered(set())
+        self.assertEqual(removed, 1)
+        remaining = self.bank.groups()
+        self.assertEqual([g["forms"][0]["label"] for g in remaining], ["LinkedIn Profile"])
+
+        # Explicit delete removes a prompt completely
+        self.bank.delete(remaining[0]["id"])
+        self.assertEqual(self.bank.groups(), [])
+
     def test_scope(self):
         same = dict(JOB, id="greenhouse/example/456")
         label = "Will you require visa sponsorship?"
@@ -144,15 +167,22 @@ class AnswerTests(unittest.TestCase):
         self.bank.remember(OTHER, [second])
         self.assertEqual(self.bank.groups({OTHER["id"]})[0]["answer"], "https://example.dev")
 
-    def test_suggest_matches_omits_private_answers_and_enforces_safety(self):
+    def test_suggest_matches_omits_private_answers_and_supports_choices(self):
         third = dict(JOB, id="greenhouse/third/999", company="Third", source="greenhouse/third")
         self.bank.remember(JOB, [
             q.question(JOB, "Portfolio URL"),
             q.question(JOB, "Other Website"),
-            q.question(JOB, "Will you require visa sponsorship?"),
+            q.question(JOB, "Will you require visa sponsorship?", ["Yes", "No"], True, "choice"),
         ])
-        self.bank.remember(OTHER, [q.question(OTHER, "Where can we view your personal site or blog?")])
-        self.bank.remember(third, [q.question(third, "Why Third, and why now?")])
+        self.bank.remember(OTHER, [
+            q.question(OTHER, "Where can we view your personal site or blog?"),
+            q.question(OTHER, "Will you now or in the future require sponsorship for employment visa status in the United States?",
+                       ["Yes", "No"], True, "choice"),
+        ])
+        self.bank.remember(third, [
+            q.question(third, "Do you need visa sponsorship?", ["No", "Yes", "Unsure"], True, "choice"),
+            q.question(third, "Preferred office", ["NYC", "SF"], True, "choice"),
+        ])
         by_label = {g["forms"][0]["label"]: g["id"] for g in self.bank.groups()}
         secret_answer = "https://private-portfolio-token.example.org"
         self.bank.save(by_label["Portfolio URL"], secret_answer)
@@ -170,25 +200,121 @@ class AnswerTests(unittest.TestCase):
             reply = json.dumps({"matches": [
                 {"unanswered_id": by_label["Where can we view your personal site or blog?"],
                  "known_id": by_label["Portfolio URL"], "reason": "Both ask for personal website"},
+                {"unanswered_id": by_label["Will you now or in the future require sponsorship for employment visa status in the United States?"],
+                 "known_id": by_label["Will you require visa sponsorship?"], "reason": "Both ask about US visa sponsorship"},
+                {"unanswered_id": by_label["Do you need visa sponsorship?"],
+                 "known_id": by_label["Will you require visa sponsorship?"], "reason": "Both ask about visa sponsorship"},
                 # Model tries to merge two fields from the same form (must be rejected):
                 {"unanswered_id": by_label["Other Website"],
                  "known_id": by_label["Portfolio URL"], "reason": "Both websites"},
-                # Model tries to match a company-specific prompt (must be rejected):
-                {"unanswered_id": by_label["Why Third, and why now?"],
-                 "known_id": by_label["Portfolio URL"], "reason": "Bad"},
+                # Model tries to fill incompatible option (must be rejected):
+                {"unanswered_id": by_label["Preferred office"],
+                 "known_id": by_label["Will you require visa sponsorship?"], "reason": "Bad option"},
             ]})
             return 200, {"choices": [{"message": {"content": reply}}]}
 
         with patch("inference.session", fake_session), patch("inference._request", fake_request):
-            matches = q.suggest_matches(groups, cfg={"port": 18293})
+            matches = q.suggest_matches(groups, cfg={"port": 18293, "trace_logging": False})
 
         sent_text = json.dumps(captured["payload"])
         self.assertNotIn(secret_answer, sent_text)
-        self.assertNotIn("sponsorship", sent_text.lower())
-        self.assertNotIn("why third", sent_text.lower())
+        self.assertIn("sponsorship", sent_text.lower())
+        by_uid = {m["unanswered_id"]: m for m in matches}
+        self.assertEqual(len(matches), 3)
+        self.assertEqual(by_uid[by_label["Where can we view your personal site or blog?"]]["answer"], secret_answer)
+        self.assertTrue(by_uid[by_label["Where can we view your personal site or blog?"]]["can_merge"])
+        us_spon = by_uid[by_label["Will you now or in the future require sponsorship for employment visa status in the United States?"]]
+        self.assertEqual(us_spon["answer"], "No")
+        self.assertTrue(us_spon["can_merge"])
+        diff_opts = by_uid[by_label["Do you need visa sponsorship?"]]
+        self.assertEqual(diff_opts["answer"], "No")
+        self.assertFalse(diff_opts["can_merge"])
+
+    def test_draft_answers_validates_options_placeholders_and_redacts_traces(self):
+        self.bank.remember(JOB, [
+            q.question(JOB, "Why Example?"),
+            q.question(JOB, "Preferred languages", ["Python", "Go", "Rust"], True, "multi"),
+            q.question(JOB, "GitHub URL"),
+            q.question(JOB, "Relocation willingness", ["Yes", "No"], True, "choice"),
+        ])
+        by_label = {g["forms"][0]["label"]: g["id"] for g in self.bank.groups()}
+        groups = self.bank.groups()
+
+        @contextmanager
+        def fake_session(*args, **kwargs):
+            yield ("http://127.0.0.1:18293/v1", "tok")
+
+        def fake_request(port, method, path, token, payload=None, timeout=120):
+            reply = json.dumps({"answers": [
+                {"id": by_label["Why Example?"],
+                 "answer": "I built distributed Python services and want to bring that to Example.",
+                 "reason": "From résumé bullets"},
+                {"id": by_label["Preferred languages"],
+                 "answer": ["python", "Go"],
+                 "reason": "From résumé skills"},
+                # Must be rejected by domain guard (LinkedIn URL in GitHub field):
+                {"id": by_label["GitHub URL"],
+                 "answer": "https://linkedin.com/in/someone",
+                 "reason": "Wrong domain"},
+                # Must be rejected by option validation:
+                {"id": by_label["Relocation willingness"],
+                 "answer": "Maybe [Company]",
+                 "reason": "Invalid choice"},
+            ]})
+            return 200, {"choices": [{"message": {"content": reply}}]}
+
+        with patch("inference.session", fake_session), patch("inference._request", fake_request):
+            drafted = q.draft_answers(
+                groups,
+                profile={"city": "Austin, TX", "country": "United States"},
+                resume_bullets=["Built distributed Python and Go services."],
+                jobs_by_id={JOB["id"]: dict(JOB, description="Backend Python/Go role.")},
+                cfg={"port": 18293, "trace_logging": False},
+            )
+
+        by_id = {d["id"]: d for d in drafted}
+        self.assertEqual(set(by_id), {by_label["Why Example?"], by_label["Preferred languages"]})
+        self.assertEqual(by_id[by_label["Preferred languages"]]["answer"], ["Python", "Go"])
+
+    def test_suggest_matches_shortlists_large_known_libraries(self):
+        # Populate 12 known questions so shortlisting activates (> 8 known).
+        known_qs = [
+            q.question(JOB, "Will you require visa sponsorship (e.g., H-1B)?", ["Yes", "No"], True, "choice"),
+        ] + [q.question(JOB, f"Custom essay prompt {i}") for i in range(11)]
+        self.bank.remember(JOB, known_qs)
+        self.bank.remember(OTHER, [
+            q.question(OTHER, "Will you now or in the future require sponsorship for employment visa status in the United States?",
+                       ["Yes", "No"], True, "choice"),
+        ])
+        by_label = {g["forms"][0]["label"]: g["id"] for g in self.bank.groups()}
+        for lbl, gid in by_label.items():
+            if lbl.startswith("Custom essay"):
+                self.bank.save(gid, "Essay answer")
+        self.bank.save(by_label["Will you require visa sponsorship (e.g., H-1B)?"], "No")
+        groups = self.bank.groups()
+
+        seen_known_counts = []
+
+        @contextmanager
+        def fake_session(*args, **kwargs):
+            yield ("http://127.0.0.1:18293/v1", "tok")
+
+        def fake_request(port, method, path, token, payload=None, timeout=120):
+            user = json.loads(payload["messages"][1]["content"])
+            seen_known_counts.append(len(user["known"]))
+            kid = user["known"][0]["id"]
+            uid = user["unanswered"][0]["id"]
+            reply = json.dumps({"matches": [{"unanswered_id": uid, "known_id": kid, "reason": "Same US visa sponsorship"}]})
+            return 200, {"choices": [{"message": {"content": reply}}]}
+
+        with patch("inference.session", fake_session), patch("inference._request", fake_request):
+            matches = q.suggest_matches(groups, cfg={"port": 18293, "trace_logging": False})
+
+        self.assertEqual(len(seen_known_counts), 1)
+        self.assertLessEqual(seen_known_counts[0], 6)
         self.assertEqual(len(matches), 1)
-        self.assertEqual(matches[0]["unanswered_id"], by_label["Where can we view your personal site or blog?"])
-        self.assertEqual(matches[0]["answer"], secret_answer)
+        self.assertEqual(matches[0]["answer"], "No")
+        self.assertTrue(matches[0]["can_merge"])
 
     def test_profile_url_domain_guard(self):
         with TemporaryDirectory() as directory:

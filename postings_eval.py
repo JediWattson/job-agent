@@ -1,7 +1,7 @@
 """Check structured extraction against six cached public postings."""
+import argparse
 import json
 from pathlib import Path
-import sys
 import time
 
 import inference
@@ -26,8 +26,12 @@ specific to other states. years is an integer, the explicitly required minimum
 years of relevant professional experience. If the overall requirement includes
 a subset, use the overall minimum. If not explicit, use null. Do not infer."""
 
-def main(name):
-    model, tokenizer = load(str(ROOT / name))
+def main(name, adapter=None, think=False, out=None):
+    adapter_path = inference.resolve_adapter(adapter_path=adapter, data=ROOT) if adapter else None
+    if adapter_path and not Path(adapter_path).is_dir():
+        raise SystemExit(f"Missing adapter directory: {adapter_path}")
+    inference.configure_mlx_memory(mx)
+    model, tokenizer = load(str(ROOT / name), adapter_path=adapter_path)
     results = []
     for j in json.loads((ROOT / "initial.json").read_text()):
         key = j["id"].split("/")[-1]
@@ -36,21 +40,30 @@ def main(name):
         now = time.perf_counter()
         msgs = [{"role":"system","content":RULES},{"role":"user","content":j["description"]}]
         prompt = tokenizer.apply_chat_template(msgs, tokenize=False, add_generation_prompt=True,
-                                               enable_thinking=False)
-        out = ""
-        for token in stream_generate(model, tokenizer, prompt, max_tokens=110,
+                                               enable_thinking=think)
+        out_text = ""
+        for token in stream_generate(model, tokenizer, prompt, max_tokens=110 if not think else 512,
                                      sampler=make_sampler(temp=0)):
-            out += token.text
+            out_text += token.text
+        parsed_text = out_text.split("</think>")[-1].strip() if think else out_text
         expected = dict(zip(("low","high","years"), EXPECTED[key]))
         try:
-            ok = json.loads(out) == expected
+            ok = json.loads(parsed_text) == expected
         except ValueError:
             ok = False
-        results.append(dict(id=j["id"], expected=expected, output=out, ok=ok, seconds=time.perf_counter()-now,
+        results.append(dict(id=j["id"], adapter=adapter_path, think=think, expected=expected,
+                            output=out_text, ok=ok, seconds=time.perf_counter()-now,
                             prompt=token.prompt_tokens, peak_mlx_gb=mx.get_peak_memory()/1e9))
         print(results[-1],flush=True)
     assert len(results) == len(EXPECTED)
-    (ROOT / (name+"-postings.json")).write_text(json.dumps(results, indent=2))
+    out_path = Path(out) if out else (ROOT / (name+"-postings.json"))
+    out_path.write_text(json.dumps(results, indent=2))
 
 if __name__ == "__main__":
-    main(sys.argv[1])
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("model")
+    parser.add_argument("--adapter", default=None)
+    parser.add_argument("--think", action="store_true")
+    parser.add_argument("--out", default=None)
+    args = parser.parse_args()
+    main(args.model, adapter=args.adapter, think=args.think, out=args.out)

@@ -24,9 +24,17 @@ def settings():
     override = DATA / "search.json"
     if override.exists():
         cfg["search"].update(json.loads(override.read_text()))
+    cfg["model"].setdefault("name", "qwen35-9b")
+    cfg["model"].setdefault("adapter_path", "")
+    cfg["model"].setdefault("trace_logging", True)
     cfg["model"].setdefault("idle_seconds", 300)
     cfg["model"].setdefault("think", True)
     cfg["model"].setdefault("thinking_budget", 768)
+    model_name = cfg["model"]["name"]
+    if not isinstance(model_name, str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]*", model_name):
+        raise ValueError("Invalid model name")
+    if not isinstance(cfg["model"]["adapter_path"], str):
+        raise ValueError("Invalid adapter_path")
     if not 1024 <= cfg["model"]["port"] <= 65535:
         raise ValueError("Invalid local port")
     if not 0 <= int(cfg["model"]["idle_seconds"]) <= 86400:
@@ -155,13 +163,26 @@ def main():
         print("GPU", mx.device_info()["device_name"])
         for package in ("mlx", "mlx-lm", "playwright"):
             print(package, metadata.version(package))
-        model = DATA / "qwen35-9b"
-        weights = json.loads((model / "model.safetensors.index.json").read_text())["weight_map"]
-        if not all((model / f).is_file() for f in set(weights.values())):
-            raise ValueError("Missing model files. Run ./setup.sh")
-        print("Model Qwen3.5 9B MLX 4-bit")
         import inference
+        import traces
         model_cfg = settings()["model"]
+        model_name = inference.resolve_model(model_cfg)
+        adapter = inference.resolve_adapter(model_cfg, data=DATA)
+        model_dir = DATA / model_name
+        index_file = model_dir / "model.safetensors.index.json"
+        if index_file.is_file():
+            weights = json.loads(index_file.read_text())["weight_map"]
+            ok_weights = all((model_dir / f).is_file() for f in set(weights.values()))
+        else:
+            ok_weights = (model_dir / "model.safetensors").is_file()
+        if not ok_weights:
+            raise ValueError(f"Missing model files in {model_dir}. Run ./setup.sh")
+        print("Model", model_name)
+        if adapter:
+            if not Path(adapter).is_dir():
+                raise ValueError(f"Missing adapter directory: {adapter}")
+            print("Adapter", adapter)
+        print("Trace logging", "enabled" if traces.enabled(model_cfg) else "disabled")
         print("Warm server", "loaded" if inference.warm_status(model_cfg, DATA) else "stopped",
               f"(idle {model_cfg['idle_seconds']}s)")
         print("Hermes", subprocess.check_output(

@@ -1,5 +1,8 @@
 # Copy to .local/config.toml for local changes. No actual candidate data here.
 [model]
+name = "qwen35-9b"
+adapter_path = ""
+trace_logging = true
 port = 18293
 context_length = 65536
 max_tokens = 2048

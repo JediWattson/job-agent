@@ -1,8 +1,8 @@
 """Offline task probe for an MLX model. All candidate details are fictional."""
+import argparse
 import json
 from pathlib import Path
 import statistics
-import sys
 import time
 
 import inference  # sets offline mode before loading MLX-LM
@@ -64,19 +64,24 @@ CASES = {
 }
 
 
-def main(name):
+def main(name, adapter=None, think=False, out=None):
     start = time.perf_counter()
     import mlx.core as mx
     from mlx_lm import load, stream_generate
     from mlx_lm.sample_utils import make_sampler
-    model, tokenizer = load(str(ROOT / name))
-    report = {"model":name, "load_s":time.perf_counter() - start, "cases":[], "drafts":[]}
+    adapter_path = inference.resolve_adapter(adapter_path=adapter, data=ROOT) if adapter else None
+    if adapter_path and not Path(adapter_path).is_dir():
+        raise SystemExit(f"Missing adapter directory: {adapter_path}")
+    inference.configure_mlx_memory(mx)
+    model, tokenizer = load(str(ROOT / name), adapter_path=adapter_path)
+    report = {"model":name, "adapter":adapter_path, "think":think,
+              "load_s":time.perf_counter() - start, "cases":[], "drafts":[]}
 
     def run(system, user, limit):
         now = time.perf_counter()
         messages = [{"role":"system","content":system}, {"role":"user","content":user}]
         prompt = tokenizer.apply_chat_template(messages, tokenize=False,
-                        add_generation_prompt=True, enable_thinking=False)
+                        add_generation_prompt=True, enable_thinking=think)
         output = ""
         for tok in stream_generate(model, tokenizer, prompt, max_tokens=limit,
                                    sampler=make_sampler(temp=0)):
@@ -87,9 +92,10 @@ def main(name):
     for task, cases in CASES.items():
         key = {"screen":"decision", "answer":"answer", "evidence":"id"}[task]
         for case, expected in cases:
-            result = run(RULES, json.dumps(dict(task=task, text=case)), 80)
+            result = run(RULES, json.dumps(dict(task=task, text=case)), 80 if not think else 512)
+            text = result["output"].split("</think>")[-1].strip() if think else result["output"]
             try:
-                ok = json.loads(result["output"]) == {key:expected}
+                ok = json.loads(text) == {key:expected}
             except ValueError:
                 ok = False
             report["cases"].append(dict(task=task, case=case, expected=expected, ok=ok, **result))
@@ -109,7 +115,14 @@ def main(name):
     report["total_s"] = time.perf_counter()-start
     report["median_s"] = statistics.median(i["seconds"] for i in report["cases"])
     print({k:v for k,v in report.items() if k not in ("cases","drafts")})
-    (ROOT / (name + "-eval.json")).write_text(json.dumps(report, indent=2))
+    out_path = Path(out) if out else (ROOT / (name + "-eval.json"))
+    out_path.write_text(json.dumps(report, indent=2))
 
 if __name__ == "__main__":
-    main(sys.argv[1])
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("model")
+    parser.add_argument("--adapter", default=None)
+    parser.add_argument("--think", action="store_true")
+    parser.add_argument("--out", default=None)
+    args = parser.parse_args()
+    main(args.model, adapter=args.adapter, think=args.think, out=args.out)

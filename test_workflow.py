@@ -41,10 +41,21 @@ class WorkflowTests(unittest.TestCase):
 
     def test_exact_destination(self):
         address = "https://job-boards.greenhouse.io/example/jobs/123"
+        embed = "https://job-boards.greenhouse.io/embed/job_app?for=example&token=123"
         self.assertTrue(browser.verified(address, JOB["id"]))
+        self.assertTrue(browser.verified(embed, JOB["id"]))
         for bad in (address + "4", address.replace(".io", ".io.example.com"),
-                    address.replace("https:", "http:"), address.replace("example", "other")):
+                    address.replace("https:", "http:"), address.replace("example", "other"),
+                    embed + "4", embed.replace("for=example", "for=other"),
+                    embed.replace("https:", "http:")):
             self.assertFalse(browser.verified(bad, JOB["id"]))
+        branded = dict(JOB, id="greenhouse/coinbase/8173991",
+                       url="https://www.coinbase.com/careers/positions/8173991?gh_jid=8173991")
+        self.assertEqual(
+            browser.application_url(branded),
+            "https://job-boards.greenhouse.io/embed/job_app?for=coinbase&token=8173991",
+        )
+        self.assertEqual(browser.application_url(dict(JOB, url=address)), address)
 
 
 class WorkspaceApplicationTests(unittest.TestCase):
@@ -92,7 +103,8 @@ class WorkspaceApplicationTests(unittest.TestCase):
         complete = dict(JOB, location="United States", url="https://job-boards.greenhouse.io/example/jobs/123")
         with TemporaryDirectory() as directory:
             db = Path(directory) / "jobs.sqlite3"
-            with patch.object(workspace.jobs, "DB", db), \
+            with patch.object(workspace, "DATA", Path(directory)), \
+                    patch.object(workspace.jobs, "DB", db), \
                     patch.object(workspace.jobs, "snapshot", return_value=[complete]), \
                     patch.object(workspace, "state", side_effect=lambda: {"applications": workspace.applications(db)}):
                 result = workspace.api("track", {"id": JOB["id"], "stage": "applied", "note": "Submitted manually"})
@@ -103,7 +115,8 @@ class WorkspaceApplicationTests(unittest.TestCase):
     def test_manual_application_validates_and_blocks_reopen_to_matches(self):
         with TemporaryDirectory() as directory:
             db = Path(directory) / "jobs.sqlite3"
-            with patch.object(workspace.jobs, "DB", db), \
+            with patch.object(workspace, "DATA", Path(directory)), \
+                    patch.object(workspace.jobs, "DB", db), \
                     patch.object(workspace.jobs, "snapshot", return_value=[]), \
                     patch.object(workspace, "state", side_effect=lambda: {"applications": workspace.applications(db)}):
                 for invalid in (
@@ -254,7 +267,7 @@ class WorkspaceApplicationTests(unittest.TestCase):
             return 200, {"choices": [{"message": {"content": reply}}]}
 
         with patch("inference.session", fake_session), patch("inference._request", fake_request):
-            qwen_issues, checked, note = browser.verify_form_semantics(fields, cfg={"port": 18293})
+            qwen_issues, checked, note = browser.verify_form_semantics(fields, cfg={"port": 18293, "trace_logging": False})
         self.assertTrue(checked)
         self.assertEqual(note, "")
         sent_text = json.dumps(captured["payload"])
@@ -275,7 +288,7 @@ class WorkspaceApplicationTests(unittest.TestCase):
             return 200, {"choices": [{"message": {"content": '{"issues":[]'}}]}
 
         with patch("inference.session", fake_session), patch("inference._request", fake_missing_brace):
-            clean_issues, clean_checked, clean_note = browser.verify_form_semantics(fields, cfg={"port": 18293})
+            clean_issues, clean_checked, clean_note = browser.verify_form_semantics(fields, cfg={"port": 18293, "trace_logging": False})
         self.assertEqual(clean_issues, [])
         self.assertTrue(clean_checked)
         self.assertEqual(clean_note, "")
@@ -324,7 +337,21 @@ class WorkspaceApplicationTests(unittest.TestCase):
                         "field": "Link to your Github profile", "kind": "text",
                         "value": "https://www.linkedin.com/in/wrong", "save": True,
                     })
-        self.assertEqual([c[0] for c in calls], ["resolve", "audit", "resolve", "audit"])
+
+                res_batch = workspace.api("fill_resolve_batch", {
+                    "items": [
+                        {"field": "School", "kind": "combobox", "value": "State University", "save": True},
+                        {"field": "Discipline", "kind": "combobox", "value": "General Studies", "save": True},
+                        {"field": "Link to your Github profile", "kind": "text",
+                         "value": "https://www.linkedin.com/in/wrong", "save": True},
+                    ]
+                })
+                self.assertEqual(res_batch["resolved"], ["School", "Discipline"])
+                self.assertEqual(res_batch["saved_count"], 2)
+                self.assertEqual(len(res_batch["errors"]), 1)
+                self.assertTrue(any(g["answer"] == "State University" for g in res_batch["groups"]))
+                self.assertTrue(any(g["answer"] == "General Studies" for g in res_batch["groups"]))
+        self.assertEqual([c[0] for c in calls], ["resolve", "audit", "resolve", "audit", "resolve", "resolve", "audit"])
 
     def test_resume_file_storage_sanitizes_replaces_and_removes(self):
         with TemporaryDirectory() as directory:
@@ -343,6 +370,356 @@ class WorkspaceApplicationTests(unittest.TestCase):
             self.assertEqual(files, ["Updated.docx"])
             self.assertTrue(candidate.remove_resume_file(folder))
             self.assertIsNone(candidate.resume_file(folder))
+
+    def test_draft_dismiss_and_runtime_unload_endpoints(self):
+        complete = dict(JOB, description="Build TypeScript and Python systems.", pay="$170k", ceiling=170000, date="2026-04-12")
+
+        class FakeFill:
+            def __init__(self):
+                self.report = {
+                    "summary": {"total": 2, "filled": 2, "required_missing": 0, "optional_empty": 0},
+                    "issues": [
+                        {"field": "Why Example?", "severity": "warn", "source": "qwen", "message": "Check wording"},
+                        {"field": "Email", "severity": "error", "source": "deterministic", "message": "Required"},
+                    ],
+                    "model_checked": True,
+                    "model_note": "",
+                }
+
+            def status(self):
+                return {"active": True, "job_id": JOB["id"], "verification": self.report}
+
+            def dismiss_issue(self, field, source="qwen"):
+                if source != "qwen":
+                    raise ValueError("Only Qwen review flags can be dismissed.")
+                self.report = dict(
+                    self.report,
+                    issues=[i for i in self.report["issues"] if not (i["field"] == field and i["source"] == "qwen")],
+                )
+                return self.report, self.status()
+
+        with TemporaryDirectory() as directory:
+            folder = Path(directory)
+            db = folder / "jobs.sqlite3"
+            (folder / "resume.txt").write_text(
+                "- Built distributed TypeScript and Python services handling 50k req/s.\n"
+                "- Led PostgreSQL reliability improvements and incident response.\n"
+            )
+            fake_draft = {
+                "evidence": ["Built distributed TypeScript and Python services handling 50k req/s."],
+                "assessment": "Verify onsite expectations.",
+                "draft": "Initial model draft for Example.",
+            }
+            fake_fill = FakeFill()
+            with patch.object(workspace, "DATA", folder), \
+                    patch.object(workspace, "FILL", fake_fill), \
+                    patch.object(workspace.jobs, "DB", db), \
+                    patch.object(workspace.jobs, "snapshot", return_value=[complete]), \
+                    patch.object(workspace.inference, "draft_job", return_value=fake_draft), \
+                    patch.object(workspace.inference, "warm_status", return_value={"port": 18293}), \
+                    patch.object(workspace.inference, "unload_server", return_value=True):
+                drafted = workspace.api("draft", {"id": JOB["id"]})
+                self.assertEqual(drafted["draft"]["draft"], "Initial model draft for Example.")
+                self.assertTrue(drafted["runtime"]["warm"])
+
+                edited = workspace.api("draft_save", {
+                    "id": JOB["id"],
+                    "draft": "Edited human draft for Example.",
+                    "assessment": "Verify onsite expectations.",
+                    "model_draft": "Initial model draft for Example.",
+                })
+                self.assertTrue(edited["draft"]["edited"])
+                self.assertEqual(edited["draft"]["draft"], "Edited human draft for Example.")
+
+                dismissed = workspace.api("fill_dismiss", {
+                    "field": "Why Example?", "severity": "warn", "source": "qwen", "message": "Check wording",
+                })
+                self.assertEqual([i["field"] for i in dismissed["verification"]["issues"]], ["Email"])
+
+                unloaded = workspace.api("model_unload", {})
+                self.assertTrue(unloaded["unloaded"])
+
+                import traces
+                self.assertEqual(traces.summary(folder)["total_feedback"], 2)
+
+    def test_auto_answer_batch_and_prepare_fill_pipeline(self):
+        complete = dict(JOB, url="https://job-boards.greenhouse.io/example/jobs/123",
+                        description="Build distributed Python services at Example.")
+        other = dict(JOB, id="greenhouse/other/999", company="Other", source="greenhouse/other",
+                     description="Backend role at Other.")
+
+        class FakeFill:
+            def __init__(self):
+                self.calls = []
+                self.state = {"active": False}
+
+            def status(self):
+                return dict(self.state)
+
+            def open(self, job, values, groups, resume_path=None):
+                self.calls.append(("open", job["id"], len(groups)))
+                self.state = {
+                    "active": True, "verified": True, "job_id": job["id"],
+                    "company": job["company"], "title": job["title"], "url": job["url"],
+                }
+                return dict(self.state)
+
+            def preview(self, values, groups, resume_path=None):
+                self.calls.append(("preview", len(groups)))
+                self.state["preview"] = {
+                    "token": "tok1",
+                    "contacts": [{"key": "email", "label": "Email", "value": "a@example.org"}],
+                    "answers": [{"label": g["forms"][0]["label"], "value": g["answer"]} for g in groups],
+                    "actions": [],
+                    "resume": None,
+                }
+                return dict(self.state)
+
+            def apply(self, token, contacts=None, answers=None, actions=None, resume=False):
+                self.calls.append(("apply", token, list(answers or ())))
+                self.state.pop("preview", None)
+                self.state["filled"] = list(contacts or ()) + list(answers or ())
+                return list(self.state["filled"]), dict(self.state)
+
+            def agent_fill(self, profile=None, resume_bullets=(), saved_answers=(), cfg=None, data=None, resume_path=None):
+                self.calls.append(("agent_fill", len(saved_answers)))
+                done = [{
+                    "field": "Where are you currently located?",
+                    "kind": "combobox",
+                    "value": "Springfield, Illinois, United States",
+                    "reason": "Matched live geo option",
+                    "source": "qwen_agent",
+                }]
+                self.state["agent_actions"] = done
+                return done, dict(self.state)
+
+            def audit(self, cfg=None, data=None):
+                self.calls.append(("audit",))
+                report = {"issues": [], "model_checked": True, "model_note": ""}
+                self.state["verification"] = report
+                return report, dict(self.state)
+
+        with TemporaryDirectory() as directory:
+            folder = Path(directory)
+            db = folder / "jobs.sqlite3"
+            (folder / "resume.txt").write_text(
+                "- Built distributed Python services handling 50k req/s.\n"
+            )
+            q_bank = workspace.questions.Bank(folder / "answers.sqlite3")
+            q_bank.remember(other, [
+                workspace.questions.question(other, "Will you require visa sponsorship?", ["Yes", "No"], True, "choice"),
+            ])
+            known_id = q_bank.groups()[0]["id"]
+            q_bank.save(known_id, "No")
+
+            scanned_qs = [
+                workspace.questions.question(
+                    complete,
+                    "Will you now or in the future require sponsorship for employment visa status in the United States?",
+                    ["Yes", "No"], True, "choice",
+                ),
+                workspace.questions.question(complete, "Why Example?"),
+            ]
+
+            def fake_auto(groups, **kwargs):
+                by_label = {g["forms"][0]["label"]: g["id"] for g in groups if g["answer"] is None}
+                return {
+                    "matches": [{
+                        "unanswered_id": by_label["Will you now or in the future require sponsorship for employment visa status in the United States?"],
+                        "known_id": known_id,
+                        "known_label": "Will you require visa sponsorship?",
+                        "answer": "No",
+                        "can_merge": True,
+                        "reason": "Both ask about US visa sponsorship",
+                    }],
+                    "drafted": [{
+                        "id": by_label["Why Example?"],
+                        "label": "Why Example?",
+                        "answer": "I built distributed Python services and am excited about Example.",
+                        "source": "qwen",
+                        "reason": "From résumé bullets",
+                    }],
+                }
+
+            fake_fill = FakeFill()
+            with patch.object(workspace, "DATA", folder), \
+                    patch.object(workspace, "FILL", fake_fill), \
+                    patch.object(workspace.jobs, "DB", db), \
+                    patch.object(workspace.jobs, "snapshot", return_value=[complete]), \
+                    patch.object(workspace.questions, "scan", return_value=[(complete, scanned_qs, None)]), \
+                    patch.object(workspace.questions, "auto_answer", side_effect=fake_auto), \
+                    patch.object(workspace.inference, "warm_status", return_value={"port": 18293}):
+                res = workspace.api("prepare_fill", {"id": complete["id"]})
+                self.assertEqual(res["matched_count"], 1)
+                self.assertEqual(res["drafted_count"], 1)
+                self.assertEqual(res["remaining_unanswered"], 0)
+                self.assertEqual(len(res["auto_answered"]), 2)
+                self.assertEqual(len(res["agent_actions"]), 1)
+                self.assertEqual(len(res["filled"]), 4)
+                self.assertEqual([c[0] for c in fake_fill.calls], ["open", "preview", "apply", "agent_fill", "audit"])
+
+                # Standalone fill_agent endpoint also runs agent_fill + audit.
+                agent_res = workspace.api("fill_agent", {})
+                self.assertEqual(agent_res["agent_actions"][0]["value"], "Springfield, Illinois, United States")
+
+                # Also verify answer_batch saves + logs edited vs accepted feedback.
+                q_bank.remember(complete, [workspace.questions.question(complete, "Anything else?")])
+                extra_id = [g["id"] for g in q_bank.groups() if g["forms"][0]["label"] == "Anything else?"][0]
+                batch = workspace.api("answer_batch", {"items": [{
+                    "id": extra_id,
+                    "answer": "Human edited note",
+                    "label": "Anything else?",
+                    "source": "qwen",
+                    "proposed_answer": "Model proposed note",
+                }]})
+                self.assertEqual(batch["saved"], 1)
+                import traces
+                self.assertEqual(traces.summary(folder)["total_feedback"], 1)
+
+    def test_date_parsing_and_city_combobox_matching(self):
+        from datetime import date
+        base = date(2026, 12, 31)
+        self.assertEqual(browser.parse_date_value("ASAP", today=base), base)
+        self.assertEqual(browser.parse_date_value("Immediately", today=base), base)
+        self.assertEqual(browser.parse_date_value("2 weeks notice", today=base), date(2027, 1, 14))
+        self.assertEqual(browser.parse_date_value("two weeks", today=base), date(2027, 1, 14))
+        self.assertEqual(browser.parse_date_value("2027-01-15", today=base), date(2027, 1, 15))
+        self.assertEqual(browser.parse_date_value("01/15/2027", today=base), date(2027, 1, 15))
+        self.assertEqual(browser.parse_date_value("Jan 15, 2027", today=base), date(2027, 1, 15))
+        self.assertIsNone(browser.parse_date_value("Not sure yet", today=base))
+
+        self.assertEqual(browser._combobox_mode("Where are you currently located?", "springfield, il"), "city")
+        self.assertEqual(browser._combobox_mode("Location", "Springfield, IL"), "city")
+        self.assertEqual(browser._combobox_mode("Country", "United States"), "country")
+        opts = ["Springfield, Missouri, United States", "Springfield, Illinois, United States", "Springfield, Massachusetts, United States"]
+        self.assertEqual(browser._match_option(opts, "springfield, il", mode="city"), 1)
+
+    def test_plan_agent_fill_validates_live_options_dates_and_placeholders(self):
+        from contextlib import contextmanager
+        from datetime import date
+        empty_fields = [
+            {
+                "label": "Where are you currently located?",
+                "kind": "combobox",
+                "required": True,
+                "options": ["Springfield, Illinois, United States", "Springfield, Missouri, United States"],
+                "_seed_queries": ["Springfield, Illinois"],
+            },
+            {
+                "label": "When can you start a new role?",
+                "kind": "date",
+                "required": True,
+                "options": [],
+            },
+            {
+                "label": "What technical domain do you prefer?",
+                "kind": "radio",
+                "required": True,
+                "options": ["Front End", "Back End", "Distributed Systems"],
+            },
+            {
+                "label": "Referral name",
+                "kind": "text",
+                "required": False,
+                "options": [],
+            },
+        ]
+
+        @contextmanager
+        def fake_session(*args, **kwargs):
+            yield ("http://127.0.0.1:18293/v1", "tok")
+
+        def fake_request(port, method, path, token, payload=None, timeout=180):
+            user = json.loads(payload["messages"][1]["content"])
+            out = []
+            for q in user["questions"]:
+                lbl = q["label"]
+                if lbl == "Where are you currently located?":
+                    out.append({"id": q["id"], "answer": "Springfield, Illinois, United States", "reason": "Matches Springfield, IL"})
+                elif lbl == "When can you start a new role?":
+                    out.append({"id": q["id"], "answer": "12/31/2026", "reason": "ASAP maps to today"})
+                elif lbl == "What technical domain do you prefer?":
+                    out.append({"id": q["id"], "answer": "Quantum Computing", "reason": "Invalid"})
+                elif lbl == "Referral name":
+                    out.append({"id": q["id"], "answer": "[Insert Name]", "reason": "Placeholder"})
+            return 200, {"choices": [{"message": {"content": json.dumps({"answers": out})}}]}
+
+        with patch("inference.session", fake_session), patch("inference._request", fake_request):
+            decisions = browser.plan_agent_fill(
+                empty_fields,
+                job=JOB,
+                profile={"city": "Springfield, IL", "country": "United States"},
+                resume_bullets=["Built distributed Python systems."],
+                saved_answers=[{"label": "When can you start a new role?", "answer": "ASAP"}],
+                cfg={"port": 18293, "trace_logging": False},
+                today=date(2026, 12, 31),
+            )
+
+        with TemporaryDirectory() as directory:
+            resume_file = Path(directory) / "resume.pdf"
+            resume_file.write_bytes(b"%PDF-1.4\n")
+            file_fields = [
+                {"label": "Autofill from resume", "description": "Upload your resume here to autofill key application fields",
+                 "kind": "file", "required": False, "options": ["Attach resume", "Skip"], "_file_index": 0},
+                {"label": "Resume", "description": "Resume Upload File or drag and drop here",
+                 "kind": "file", "required": True, "options": ["Attach resume", "Skip"], "_file_index": 1},
+                {"label": "Cover Letter", "description": "Optional cover letter",
+                 "kind": "file", "required": False, "options": ["Attach resume", "Skip"], "_file_index": 2},
+            ]
+
+            def fake_file_request(port, method, path, token, payload=None, timeout=180):
+                user = json.loads(payload["messages"][1]["content"])
+                self.assertEqual(user["profile"].get("resume_file"), "resume.pdf")
+                out = [
+                    {"id": q["id"], "answer": "Attach resume" if q["label"] == "Resume" else "Skip", "reason": "main upload"}
+                    for q in user["questions"]
+                ]
+                return 200, {"choices": [{"message": {"content": json.dumps({"answers": out})}}]}
+
+            with patch("inference.session", fake_session), patch("inference._request", fake_file_request):
+                file_decisions = browser.plan_agent_fill(
+                    file_fields,
+                    job=JOB,
+                    profile={"city": "Springfield, IL"},
+                    cfg={"port": 18293, "trace_logging": False},
+                    resume_path=resume_file,
+                )
+            self.assertEqual(len(file_decisions), 1)
+            self.assertEqual(file_decisions[0]["field"], "Resume")
+            self.assertEqual(file_decisions[0]["file_index"], 1)
+            self.assertEqual(file_decisions[0]["value"], "resume.pdf")
+
+        self.assertEqual([d["field"] for d in decisions], [
+            "Where are you currently located?",
+            "When can you start a new role?",
+        ])
+        self.assertEqual(decisions[0]["seed_queries"], ["Springfield, Illinois"])
+
+    def test_resume_plan_ignores_autofill_uploader_and_cover_letter(self):
+        with TemporaryDirectory() as directory:
+            resume_file = Path(directory) / "resume.pdf"
+            resume_file.write_bytes(b"%PDF-1.4\n")
+
+            class FakeLocator:
+                def nth(self, idx):
+                    return ("file_input", idx)
+
+            class FakePage:
+                def evaluate(self, _script):
+                    return [
+                        {"index": 0, "own": "", "box": "Autofill from resume", "display": "Autofill from resume"},
+                        {"index": 1, "own": "Resume _systemfield_resume", "box": "Resume", "display": "Resume"},
+                        {"index": 2, "own": "Cover Letter", "box": "Cover Letter", "display": "Cover Letter"},
+                    ]
+
+                def locator(self, _sel):
+                    return FakeLocator()
+
+            found = browser.resume_plan(FakePage(), resume_file)
+            self.assertIsNotNone(found)
+            loc, label = found
+            self.assertEqual(loc, ("file_input", 1))
+            self.assertEqual(label, "Resume")
 
 
 if __name__ == "__main__":
